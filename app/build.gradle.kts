@@ -35,6 +35,29 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+}
+
+base {
+    archivesName.set("FreqDeck")
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantCap = variant.name.replaceFirstChar { it.uppercase() }
+        val exportApkTask = tasks.register<Copy>("export${variantCap}FreqDeckApk") {
+            from(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)) {
+                include("*.apk")
+                rename { "FreqDeck.apk" }
+            }
+            into(layout.buildDirectory.dir("outputs/freqdeck/${variant.name}"))
+        }
+        afterEvaluate {
+            tasks.matching { it.name == "assemble$variantCap" }.configureEach {
+                finalizedBy(exportApkTask)
+            }
+        }
     }
 }
 

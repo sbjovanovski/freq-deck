@@ -1,0 +1,20 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: "🚀 Features & Enhancements"
+      labels:
+        - enhancement
+        - feature
+    - title: "🐛 Bug Fixes"
+      labels:
+        - bug
+        - fix
+    - title: "🧪 Tests & CI"
+      labels:
+        - test
+        - ci
+    - title: "📦 Merged Pull Requests & Changes"
+      labels:
+        - "*"

@@ -1,5 +1,6 @@
 package com.example.freqdeck
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.freqdeck.data.backend.MockSysfsBackend
 import com.example.freqdeck.data.backend.MockTopologyType
@@ -34,6 +36,7 @@ import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
 import com.example.freqdeck.ui.MainViewModel
 import com.example.freqdeck.ui.components.ProfileEditorDialog
+import com.example.freqdeck.ui.components.UpdateAvailableDialog
 import com.example.freqdeck.ui.screens.BenchmarkScreen
 import com.example.freqdeck.ui.screens.CommandLogSheet
 import com.example.freqdeck.ui.screens.DashboardScreen
@@ -102,6 +105,9 @@ class MainActivity : ComponentActivity() {
                     onRecordBenchmarkResult = viewModel::recordBenchmarkResult,
                     onClearBenchmarkResults = viewModel::clearBenchmarkResults,
                     onRefreshLiveState = viewModel::refreshLiveStateNow,
+                    onCheckForUpdates = viewModel::checkForUpdates,
+                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                    onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                     onShowMessage = viewModel::showToast
                 )
             }
@@ -142,6 +148,9 @@ fun MainAppContent(
     onRecordBenchmarkResult: (BenchmarkResult) -> Unit,
     onClearBenchmarkResults: () -> Unit,
     onRefreshLiveState: suspend () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     var currentScreen by remember { mutableStateOf(AppScreen.DASHBOARD) }
@@ -149,6 +158,7 @@ fun MainAppContent(
     var showProfileEditor by remember { mutableStateOf(false) }
     var profileToEdit by remember { mutableStateOf<Profile?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -215,6 +225,7 @@ fun MainAppContent(
                         onSetOnlyShowInManagedApps = onSetOnlyShowInManagedApps,
                         onToggleManagedAppPackage = onToggleManagedAppPackage,
                         onLoadInstalledApps = onLoadInstalledApps,
+                        onCheckForUpdates = onCheckForUpdates,
                         onShowMessage = onShowMessage
                     )
                 }
@@ -252,6 +263,23 @@ fun MainAppContent(
                         showProfileEditor = false
                         profileToEdit = null
                     }
+                )
+            }
+
+            val availableUpdate = uiState.updateState.availableUpdate
+            if (availableUpdate != null) {
+                UpdateAvailableDialog(
+                    updateInfo = availableUpdate,
+                    isDownloading = uiState.updateState.isDownloading,
+                    downloadProgress = uiState.updateState.downloadProgress,
+                    onDownloadAndInstall = onDownloadAndInstallUpdate,
+                    onOpenGitHubRelease = {
+                        val intent = Intent(Intent.ACTION_VIEW, availableUpdate.releaseUrl.toUri())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        onDismissUpdateDialog()
+                    },
+                    onDismiss = onDismissUpdateDialog
                 )
             }
         }
@@ -317,6 +345,9 @@ fun MainAppContentPreview() {
             onRecordBenchmarkResult = {},
             onClearBenchmarkResults = {},
             onRefreshLiveState = {},
+            onCheckForUpdates = {},
+            onDownloadAndInstallUpdate = {},
+            onDismissUpdateDialog = {},
             onShowMessage = {}
         )
     }

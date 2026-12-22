@@ -3,6 +3,7 @@ package com.example.freqdeck.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.freqdeck.BuildConfig
 import com.example.freqdeck.data.FreqDeckController
 import com.example.freqdeck.data.backend.MockTopologyType
 import com.example.freqdeck.data.logging.CommandLogger
@@ -14,6 +15,9 @@ import com.example.freqdeck.data.model.LiveHardwareState
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.OverlayTapAction
 import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.update.GitHubUpdateChecker
+import com.example.freqdeck.data.update.UpdateCheckResult
+import com.example.freqdeck.data.update.UpdateInfo
 import com.example.freqdeck.service.FloatingOverlayService
 import com.example.freqdeck.util.InstalledAppInfo
 import com.example.freqdeck.util.OverlayPermissionHelper
@@ -33,6 +37,15 @@ enum class BackendType {
     ROOT,
     MOCK
 }
+
+data class AppUpdateUiState(
+    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val statusMessage: String? = null,
+    val availableUpdate: UpdateInfo? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f
+)
 
 data class MainUiState(
     val backendType: BackendType = BackendType.MOCK,
@@ -55,6 +68,7 @@ data class MainUiState(
     val isApplyingProfile: Boolean = false,
     val isRefreshing: Boolean = false,
     val isRootGranted: Boolean? = null,
+    val updateState: AppUpdateUiState = AppUpdateUiState(),
     val toastMessage: String? = null
 )
 
@@ -313,6 +327,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshLiveStateNow() {
         controller.refreshLiveState()
+    }
+
+    // --- GitHub APK Updater ---
+
+    fun checkForUpdates() {
+        if (_uiState.value.updateState.isChecking || _uiState.value.updateState.isDownloading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isChecking = true,
+                        statusMessage = "Checking ${GitHubUpdateChecker.REPO_SLUG}..."
+                    )
+                )
+            }
+            when (val result = GitHubUpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusMessage = "Update available: ${result.info.latestVersion}",
+                                availableUpdate = result.info
+                            ),
+                            toastMessage = "New FreqDeck update ${result.info.latestVersion} available!"
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusMessage = "Up to date (${result.currentVersion})",
+                                availableUpdate = null
+                            ),
+                            toastMessage = "FreqDeck is up to date (${result.currentVersion})"
+                        )
+                    }
+                }
+                is UpdateCheckResult.NoReleasesYet -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusMessage = "No GitHub releases published yet",
+                                availableUpdate = null
+                            ),
+                            toastMessage = "No releases published yet on GitHub"
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusMessage = result.message,
+                                availableUpdate = null
+                            ),
+                            toastMessage = result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _uiState.value.updateState.availableUpdate ?: return
+        val downloadUrl = info.apkDownloadUrl ?: return
+        if (_uiState.value.updateState.isDownloading) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f
+                    )
+                )
+            }
+            try {
+                val apkFile = GitHubUpdateChecker.downloadApk(
+                    context = appContext,
+                    downloadUrl = downloadUrl,
+                    fileName = info.apkFileName ?: "FreqDeck-${info.latestVersion}.apk",
+                    onProgress = { progress ->
+                        _uiState.update {
+                            it.copy(updateState = it.updateState.copy(downloadProgress = progress))
+                        }
+                    }
+                )
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            availableUpdate = null,
+                            statusMessage = "Downloaded ${apkFile.name} — opening installer"
+                        )
+                    )
+                }
+                appContext.startActivity(GitHubUpdateChecker.createInstallIntent(appContext, apkFile))
+            } catch (e: Exception) {
+                val msg = "APK download failed: ${e.localizedMessage}"
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            isDownloading = false,
+                            downloadProgress = 0f,
+                            statusMessage = msg
+                        ),
+                        toastMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update {
+            it.copy(updateState = it.updateState.copy(availableUpdate = null))
+        }
     }
 
     fun setBubbleSizeDp(sizeDp: Int) {

@@ -1,0 +1,72 @@
+name: Build & Publish APK Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag name (e.g. v1.1.0) to build & publish'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release tag & optional tag summary
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          # Extract optional annotated tag message (if different from default "Release vX.Y.Z")
+          TAG_MSG="$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d')"
+          if [ -n "$TAG_MSG" ] && [ "$TAG_MSG" != "Release ${TAG}" ]; then
+            {
+              echo "notes<<EOF"
+              echo "$TAG_MSG"
+              echo ""
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "notes=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests & assemble APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Prepare release APK
+        run: |
+          mkdir -p release-artifacts
+          cp app/build/outputs/freqdeck/debug/FreqDeck.apk "release-artifacts/FreqDeck.apk"
+
+      - name: Publish GitHub Release (with all merged PRs)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: FreqDeck ${{ steps.meta.outputs.tag }}
+          body: ${{ steps.meta.outputs.notes }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/FreqDeck.apk
