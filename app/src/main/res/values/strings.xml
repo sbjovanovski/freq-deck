@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">FreqDeck</string>
+    <string name="qs_tile_label">FreqDeck</string>
+    <string name="qs_tile_subtitle">Profile Switcher</string>
+    <string name="overlay_channel_name">Floating Profile Switcher</string>
+    <string name="overlay_channel_description">Keeps the FreqDeck floating bubble active for quick profile switching</string>
+    <string name="overlay_notification_title">FreqDeck Overlay Active</string>
+    <string name="overlay_action_switch">Switch Profile</string>
+    <string name="overlay_action_stop">Stop</string>
+</resources>

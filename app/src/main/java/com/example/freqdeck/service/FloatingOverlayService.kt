@@ -1,0 +1,1166 @@
+package com.example.freqdeck.service
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
+import com.example.freqdeck.MainActivity
+import com.example.freqdeck.R
+import com.example.freqdeck.data.FreqDeckController
+import com.example.freqdeck.data.model.HudLayoutMode
+import com.example.freqdeck.data.model.LiveHardwareState
+import com.example.freqdeck.data.model.OverlaySettings
+import com.example.freqdeck.data.model.OverlayTapAction
+import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.ui.picker.ProfilePickerActivity
+import com.example.freqdeck.util.ForegroundAppMonitor
+import com.example.freqdeck.util.FreqFormatter
+import com.example.freqdeck.util.OverlayPermissionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Foreground service hosting:
+ * 1. The translucent, draggable floating profile switcher bubble.
+ * 2. The optional real-time floating Performance HUD (CPU/GPU/RAM/Power/Temp).
+ */
+class FloatingOverlayService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var controller: FreqDeckController
+    private lateinit var windowManager: WindowManager
+    private lateinit var foregroundAppMonitor: ForegroundAppMonitor
+
+    // Floating switcher bubble views
+    private var bubbleContainer: FrameLayout? = null
+    private var bubbleIcon: ImageView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var snapAnimator: ValueAnimator? = null
+
+    // Floating Performance HUD views
+    private var hudContainer: LinearLayout? = null
+    private var hudParams: WindowManager.LayoutParams? = null
+    private var hudLayoutModeAttached: HudLayoutMode = HudLayoutMode.VERTICAL
+    private var hudProfileText: TextView? = null
+    private var hudFpsPowerText: TextView? = null
+    private var hudBattSocText: TextView? = null
+    private var hudCpuText: TextView? = null
+    private var hudGpuText: TextView? = null
+    private var hudRamText: TextView? = null
+    private var hudHorizontalText: TextView? = null
+
+    private var stateObserverJob: Job? = null
+    private var foregroundFilterJob: Job? = null
+    private var hudPollingJob: Job? = null
+
+    private var currentSettings: OverlaySettings = OverlaySettings()
+    private var currentActiveProfile: Profile? = null
+    private var currentLiveState: LiveHardwareState? = null
+    private var isManagedAppVisible: Boolean = true
+
+    override fun onCreate() {
+        super.onCreate()
+        controller = FreqDeckController.getInstance(applicationContext)
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        foregroundAppMonitor = ForegroundAppMonitor(applicationContext)
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                controller.overlaySettingsRepository.setOverlayEnabled(false)
+                controller.overlaySettingsRepository.setHudEnabled(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CYCLE_NEXT -> {
+                triggerProfileCycle()
+                return START_STICKY
+            }
+        }
+
+        if (!OverlayPermissionHelper.canDrawOverlays(this)) {
+            controller.overlaySettingsRepository.setOverlayEnabled(false)
+            controller.overlaySettingsRepository.setHudEnabled(false)
+            Toast.makeText(
+                applicationContext,
+                "Overlay permission required for floating switcher / HUD",
+                Toast.LENGTH_SHORT
+            ).show()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val settings = controller.overlaySettings.value
+        if (!settings.overlayEnabled && !settings.hudEnabled) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        startForegroundNotification()
+        _isRunning.value = true
+
+        if (stateObserverJob == null) {
+            observeControllerState()
+            serviceScope.launch {
+                runCatching { controller.ensureInitialized() }
+            }
+        }
+
+        syncOverlaysForSettings(settings, controller.activeProfile.value, controller.liveState.value)
+        return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val (screenW, screenH) = getScreenDimensionsPx()
+
+        bubbleParams?.let { params ->
+            bubbleContainer?.let { bubble ->
+                val bubbleSizePx = dpToPx(currentSettings.bubbleSizeDp)
+                val marginPx = dpToPx(EDGE_MARGIN_DP)
+                params.x = if (currentSettings.edgeSnapEnabled) {
+                    val centerX = params.x + bubbleSizePx / 2
+                    if (centerX < screenW / 2) marginPx else (screenW - bubbleSizePx - marginPx).coerceAtLeast(0)
+                } else {
+                    params.x.coerceIn(0, (screenW - bubbleSizePx).coerceAtLeast(0))
+                }
+                params.y = params.y.coerceIn(
+                    dpToPx(TOP_SAFE_MARGIN_DP),
+                    (screenH - bubbleSizePx - dpToPx(BOTTOM_SAFE_MARGIN_DP)).coerceAtLeast(dpToPx(TOP_SAFE_MARGIN_DP))
+                )
+                runCatching { windowManager.updateViewLayout(bubble, params) }
+            }
+        }
+
+        hudParams?.let { params ->
+            hudContainer?.let { hud ->
+                val estW = hud.width.takeIf { it > 0 } ?: dpToPx(HUD_MIN_WIDTH_DP)
+                val estH = hud.height.takeIf { it > 0 } ?: dpToPx(48)
+                params.x = params.x.coerceIn(0, (screenW - estW).coerceAtLeast(0))
+                params.y = params.y.coerceIn(0, (screenH - estH).coerceAtLeast(0))
+                runCatching { windowManager.updateViewLayout(hud, params) }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        _isRunning.value = false
+        _isBubbleRunning.value = false
+        _isHudRunning.value = false
+        foregroundFilterJob?.cancel()
+        hudPollingJob?.cancel()
+        snapAnimator?.cancel()
+        detachBubble()
+        detachHud()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundNotification() {
+        val notification = buildNotification(controller.activeProfile.value, controller.overlaySettings.value)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.overlay_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.overlay_channel_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(activeProfile: Profile?, settings: OverlaySettings): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            REQ_OPEN_APP,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val switchProfileIntent = PendingIntent.getActivity(
+            this,
+            REQ_SWITCH_PROFILE,
+            ProfilePickerActivity.createLaunchIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = PendingIntent.getService(
+            this,
+            REQ_STOP_SERVICE,
+            Intent(this, FloatingOverlayService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val activeFeatures = buildList {
+            if (settings.overlayEnabled) add("Bubble")
+            if (settings.hudEnabled) add("HUD")
+        }.joinToString(" + ").ifEmpty { "Overlay" }
+
+        val profileLabel = activeProfile?.name ?: "No active profile"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_qs_freqdeck)
+            .setContentTitle(getString(R.string.overlay_notification_title))
+            .setContentText("$profileLabel • $activeFeatures")
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openAppIntent)
+            .addAction(
+                R.drawable.ic_qs_freqdeck,
+                getString(R.string.overlay_action_switch),
+                switchProfileIntent
+            )
+            .addAction(
+                0,
+                getString(R.string.overlay_action_stop),
+                stopIntent
+            )
+            .build()
+    }
+
+    private fun updateNotification() {
+        if (!OverlayPermissionHelper.hasNotificationPermission(this)) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(currentActiveProfile, currentSettings))
+    }
+
+    private fun observeControllerState() {
+        stateObserverJob?.cancel()
+        stateObserverJob = serviceScope.launch {
+            combine(
+                controller.overlaySettings,
+                controller.activeProfile,
+                controller.liveState
+            ) { settings, activeProfile, liveState ->
+                Triple(settings, activeProfile, liveState)
+            }.collect { (settings, activeProfile, liveState) ->
+                if (!settings.overlayEnabled && !settings.hudEnabled) {
+                    stopSelf()
+                    return@collect
+                }
+                syncOverlaysForSettings(settings, activeProfile, liveState)
+            }
+        }
+    }
+
+    private fun syncOverlaysForSettings(
+        settings: OverlaySettings,
+        activeProfile: Profile?,
+        liveState: LiveHardwareState?
+    ) {
+        val prevSettings = currentSettings
+        val sizeChanged = settings.bubbleSizeDp != prevSettings.bubbleSizeDp
+        val filterChanged =
+            settings.onlyShowInManagedApps != prevSettings.onlyShowInManagedApps ||
+                settings.managedAppPackages != prevSettings.managedAppPackages
+        val touchThroughChanged = settings.hudTouchThrough != prevSettings.hudTouchThrough
+
+        currentSettings = settings
+        currentActiveProfile = activeProfile
+        currentLiveState = liveState
+
+        // Manage Bubble attachment
+        if (settings.overlayEnabled) {
+            if (bubbleContainer == null) {
+                createAndAttachBubble()
+            } else {
+                applyBubbleAppearance(settings, activeProfile, resizeWindow = sizeChanged)
+            }
+        } else if (bubbleContainer != null) {
+            detachBubble()
+        }
+
+        // Manage Performance HUD attachment (re-attach when switching Vertical <-> Horizontal layout)
+        if (settings.hudEnabled) {
+            if (hudContainer == null) {
+                createAndAttachHud()
+            } else if (settings.hudLayoutMode != hudLayoutModeAttached) {
+                detachHud()
+                createAndAttachHud()
+            } else {
+                applyHudAppearanceAndData(settings, activeProfile, liveState, updateFlags = touchThroughChanged)
+            }
+            ensureHudPollingRunning()
+        } else {
+            hudPollingJob?.cancel()
+            hudPollingJob = null
+            if (hudContainer != null) {
+                detachHud()
+            }
+        }
+
+        _isBubbleRunning.value = bubbleContainer != null
+        _isHudRunning.value = hudContainer != null
+
+        updateNotification()
+
+        if (filterChanged || foregroundFilterJob == null) {
+            syncForegroundFilterLoop(settings)
+        } else {
+            applyManagedVisibility()
+        }
+    }
+
+    private fun ensureHudPollingRunning() {
+        if (hudPollingJob?.isActive == true) return
+        hudPollingJob = serviceScope.launch {
+            while (isActive && currentSettings.hudEnabled) {
+                controller.refreshLiveState()
+                delay(HUD_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Floating Switcher Bubble
+    // =========================================================================
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createAndAttachBubble() {
+        val sizePx = dpToPx(currentSettings.bubbleSizeDp)
+        val (screenW, screenH) = getScreenDimensionsPx()
+
+        val initialX = currentSettings.lastBubbleX.coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
+        val initialY = currentSettings.lastBubbleY.coerceIn(
+            dpToPx(TOP_SAFE_MARGIN_DP),
+            (screenH - sizePx - dpToPx(BOTTOM_SAFE_MARGIN_DP)).coerceAtLeast(dpToPx(TOP_SAFE_MARGIN_DP))
+        )
+
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+        }
+
+        val iconView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_qs_freqdeck)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val iconPad = (sizePx * 0.24f).roundToInt()
+            setPadding(iconPad, iconPad, iconPad, iconPad)
+        }
+
+        val container = FrameLayout(this).apply {
+            contentDescription = "FreqDeck floating profile switcher"
+            elevation = dpToPx(8).toFloat()
+            addView(
+                iconView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        bubbleContainer = container
+        bubbleIcon = iconView
+        bubbleParams = params
+
+        applyBubbleAppearance(currentSettings, currentActiveProfile, resizeWindow = false)
+        attachBubbleTouchPhysics(container)
+        container.visibility = if (isManagedAppVisible) View.VISIBLE else View.GONE
+
+        try {
+            windowManager.addView(container, params)
+            _isBubbleRunning.value = true
+        } catch (e: Exception) {
+            bubbleContainer = null
+            bubbleIcon = null
+            bubbleParams = null
+            Toast.makeText(
+                applicationContext,
+                "Unable to attach bubble overlay: ${e.localizedMessage}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun detachBubble() {
+        snapAnimator?.cancel()
+        bubbleContainer?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        bubbleContainer = null
+        bubbleIcon = null
+        bubbleParams = null
+        _isBubbleRunning.value = false
+    }
+
+    private fun applyBubbleAppearance(
+        settings: OverlaySettings,
+        activeProfile: Profile?,
+        resizeWindow: Boolean
+    ) {
+        val container = bubbleContainer ?: return
+        val icon = bubbleIcon ?: return
+        val params = bubbleParams ?: return
+
+        val accentColor = parseAccentColor(activeProfile?.accentColorHex)
+        val strokeWidthPx = dpToPx(2.5f)
+        val bgDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(BUBBLE_FILL_COLOR)
+            setStroke(strokeWidthPx, accentColor)
+        }
+
+        container.background = bgDrawable
+        container.alpha = settings.bubbleOpacity.coerceIn(
+            OverlaySettings.MIN_BUBBLE_OPACITY,
+            OverlaySettings.MAX_BUBBLE_OPACITY
+        )
+        icon.setColorFilter(accentColor)
+
+        if (resizeWindow) {
+            val newSizePx = dpToPx(settings.bubbleSizeDp)
+            val iconPad = (newSizePx * 0.24f).roundToInt()
+            icon.setPadding(iconPad, iconPad, iconPad, iconPad)
+
+            val (screenW, screenH) = getScreenDimensionsPx()
+            params.width = newSizePx
+            params.height = newSizePx
+            params.x = params.x.coerceIn(0, (screenW - newSizePx).coerceAtLeast(0))
+            params.y = params.y.coerceIn(
+                dpToPx(TOP_SAFE_MARGIN_DP),
+                (screenH - newSizePx - dpToPx(BOTTOM_SAFE_MARGIN_DP)).coerceAtLeast(dpToPx(TOP_SAFE_MARGIN_DP))
+            )
+            runCatching { windowManager.updateViewLayout(container, params) }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachBubbleTouchPhysics(container: FrameLayout) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var isDragging = false
+        var longPressTriggered = false
+        var longPressJob: Job? = null
+
+        container.setOnTouchListener { view, event ->
+            val params = bubbleParams ?: return@setOnTouchListener false
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    snapAnimator?.cancel()
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    isDragging = false
+                    longPressTriggered = false
+
+                    view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
+
+                    longPressJob?.cancel()
+                    longPressJob = serviceScope.launch {
+                        delay(longPressTimeoutMs)
+                        if (!isDragging) {
+                            longPressTriggered = true
+                            performBubbleHaptic(view, isLongPress = true)
+                            view.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
+                            openProfilePickerDialog()
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).roundToInt()
+                    val dy = (event.rawY - initialTouchY).roundToInt()
+
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                        longPressJob?.cancel()
+                    }
+
+                    if (isDragging) {
+                        val (screenW, screenH) = getScreenDimensionsPx()
+                        val bubbleSize = params.width
+                        params.x = (initialX + dx).coerceIn(0, (screenW - bubbleSize).coerceAtLeast(0))
+                        params.y = (initialY + dy).coerceIn(
+                            dpToPx(TOP_SAFE_MARGIN_DP),
+                            (screenH - bubbleSize - dpToPx(BOTTOM_SAFE_MARGIN_DP)).coerceAtLeast(dpToPx(TOP_SAFE_MARGIN_DP))
+                        )
+                        runCatching { windowManager.updateViewLayout(view, params) }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    longPressJob?.cancel()
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+
+                    if (isDragging) {
+                        if (currentSettings.edgeSnapEnabled) {
+                            animateSnapToEdge(view, params)
+                        } else {
+                            controller.overlaySettingsRepository.updateBubblePosition(params.x, params.y)
+                        }
+                    } else if (!longPressTriggered) {
+                        performBubbleHaptic(view, isLongPress = false)
+                        handleBubbleTap()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    longPressJob?.cancel()
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun animateSnapToEdge(view: View, params: WindowManager.LayoutParams) {
+        val (screenW, _) = getScreenDimensionsPx()
+        val marginPx = dpToPx(EDGE_MARGIN_DP)
+        val startX = params.x
+        val centerX = startX + params.width / 2
+        val targetX = if (centerX < screenW / 2) {
+            marginPx
+        } else {
+            (screenW - params.width - marginPx).coerceAtLeast(marginPx)
+        }
+
+        snapAnimator?.cancel()
+        snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
+            duration = SNAP_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animator ->
+                val animatedX = animator.animatedValue as Int
+                params.x = animatedX
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    controller.overlaySettingsRepository.updateBubblePosition(targetX, params.y)
+                }
+            })
+            start()
+        }
+    }
+
+    // =========================================================================
+    // Floating Performance HUD Overlay (CPU / GPU / RAM / Power / Temp)
+    // =========================================================================
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createAndAttachHud() {
+        val (screenW, screenH) = getScreenDimensionsPx()
+        val isHorizontal = currentSettings.hudLayoutMode == HudLayoutMode.HORIZONTAL
+        hudLayoutModeAttached = currentSettings.hudLayoutMode
+
+        val minW = if (isHorizontal) dpToPx(280) else dpToPx(HUD_MIN_WIDTH_DP)
+        val initialX = currentSettings.lastHudX.coerceIn(0, (screenW - minW).coerceAtLeast(0))
+        // Allow sticking all the way to the very top edge (y = 0), above status bar / inside display cutout
+        val initialY = currentSettings.lastHudY.coerceIn(0, (screenH - dpToPx(40)).coerceAtLeast(0))
+
+        val flags = buildHudWindowFlags(currentSettings.hudTouchThrough)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        val root = if (isHorizontal) {
+            val singleLineTv = TextView(this).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                typeface = Typeface.MONOSPACE
+                setTextColor(HUD_RAM_COLOR)
+                maxLines = 1
+                isSingleLine = true
+            }
+            hudHorizontalText = singleLineTv
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpToPx(9), dpToPx(4), dpToPx(9), dpToPx(4))
+                elevation = dpToPx(6).toFloat()
+                contentDescription = "FreqDeck live performance HUD bar"
+                addView(singleLineTv)
+            }
+        } else {
+            val padH = dpToPx(10)
+            val padV = dpToPx(7)
+
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                minimumWidth = minW
+                setPadding(padH, padV, padH, padV)
+                elevation = dpToPx(6).toFloat()
+                contentDescription = "FreqDeck live performance HUD"
+            }
+
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val profileTv = TextView(this).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(DEFAULT_ACCENT_COLOR)
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val fpsPowerTv = TextView(this).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(HUD_WARN_COLOR)
+                maxLines = 1
+                setPadding(dpToPx(8), 0, 0, 0)
+            }
+
+            headerRow.addView(profileTv)
+            headerRow.addView(fpsPowerTv)
+            container.addView(headerRow)
+
+            fun metricTextView(textColor: Int): TextView = TextView(this).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.MONOSPACE
+                setTextColor(textColor)
+                maxLines = 1
+                setPadding(0, dpToPx(2), 0, 0)
+            }
+
+            val battSocTv = metricTextView(HUD_BATT_COLOR)
+            val cpuTv = metricTextView(HUD_CPU_COLOR)
+            val gpuTv = metricTextView(HUD_GPU_COLOR)
+            val ramTv = metricTextView(HUD_RAM_COLOR)
+
+            container.addView(battSocTv)
+            container.addView(cpuTv)
+            container.addView(gpuTv)
+            container.addView(ramTv)
+
+            hudProfileText = profileTv
+            hudFpsPowerText = fpsPowerTv
+            hudBattSocText = battSocTv
+            hudCpuText = cpuTv
+            hudGpuText = gpuTv
+            hudRamText = ramTv
+            container
+        }
+
+        hudContainer = root
+        hudParams = params
+
+        attachHudDragHandler(root)
+        applyHudAppearanceAndData(currentSettings, currentActiveProfile, currentLiveState, updateFlags = false)
+        root.visibility = if (isManagedAppVisible) View.VISIBLE else View.GONE
+
+        try {
+            windowManager.addView(root, params)
+            _isHudRunning.value = true
+        } catch (e: Exception) {
+            detachHud()
+            Toast.makeText(
+                applicationContext,
+                "Unable to attach performance HUD: ${e.localizedMessage}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun detachHud() {
+        hudContainer?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        hudContainer = null
+        hudParams = null
+        hudProfileText = null
+        hudFpsPowerText = null
+        hudBattSocText = null
+        hudCpuText = null
+        hudGpuText = null
+        hudRamText = null
+        hudHorizontalText = null
+        _isHudRunning.value = false
+    }
+
+    private fun buildHudWindowFlags(touchThrough: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (touchThrough) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return flags
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachHudDragHandler(container: LinearLayout) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val topSnapPx = dpToPx(12)
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var dragging = false
+
+        container.setOnTouchListener { view, event ->
+            val params = hudParams ?: return@setOnTouchListener false
+            if (currentSettings.hudTouchThrough) return@setOnTouchListener false
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).roundToInt()
+                    val dy = (event.rawY - initialTouchY).roundToInt()
+                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        val (screenW, screenH) = getScreenDimensionsPx()
+                        val w = view.width.takeIf { it > 0 } ?: dpToPx(HUD_MIN_WIDTH_DP)
+                        val h = view.height.takeIf { it > 0 } ?: dpToPx(40)
+                        params.x = (initialX + dx).coerceIn(0, (screenW - w).coerceAtLeast(0))
+                        // Allow dragging all the way to y = 0 (literal top edge of screen / status bar area)
+                        params.y = (initialY + dy).coerceIn(0, (screenH - h).coerceAtLeast(0))
+                        runCatching { windowManager.updateViewLayout(view, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        if (params.y <= topSnapPx) {
+                            params.y = 0
+                            runCatching { windowManager.updateViewLayout(view, params) }
+                        }
+                        controller.overlaySettingsRepository.updateHudPosition(params.x, params.y)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun applyHudAppearanceAndData(
+        settings: OverlaySettings,
+        activeProfile: Profile?,
+        live: LiveHardwareState?,
+        updateFlags: Boolean
+    ) {
+        val container = hudContainer ?: return
+        val params = hudParams ?: return
+        val accentColor = parseAccentColor(activeProfile?.accentColorHex)
+        val isHorizontal = hudLayoutModeAttached == HudLayoutMode.HORIZONTAL
+
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpToPx(if (isHorizontal) 8 else 12).toFloat()
+            setColor(HUD_FILL_COLOR)
+            setStroke(dpToPx(1.5f), accentColor)
+        }
+        container.background = bg
+        container.alpha = settings.hudOpacity.coerceIn(
+            OverlaySettings.MIN_HUD_OPACITY,
+            OverlaySettings.MAX_HUD_OPACITY
+        )
+
+        val profileName = activeProfile?.name ?: "FreqDeck"
+        val fpsVal = live?.currentFps
+        val fpsFrameStr = when {
+            fpsVal != null && fpsVal > 0.5f -> {
+                val ms = 1000f / fpsVal
+                String.format(Locale.US, "%d FPS (%.1fms)", fpsVal.roundToInt(), ms)
+            }
+            fpsVal != null -> "0 FPS (--ms)"
+            else -> "-- FPS (--ms)"
+        }
+        val powerStr = live?.powerWatts?.let { watts ->
+            if (live.isCharging) {
+                String.format(Locale.US, "CHG +%.1fW", watts)
+            } else {
+                String.format(Locale.US, "%.1fW", watts)
+            }
+        }
+        val powerColor = if (live?.isCharging == true) HUD_GPU_COLOR else HUD_WARN_COLOR
+
+        val battPctStr = live?.batteryPercent?.let { "$it%" } ?: "--%"
+        val battTempStr = live?.batteryTempC?.let { String.format(Locale.US, " %.0f°C", it) }.orEmpty()
+        val socTempStr = live?.socTempC?.let { String.format(Locale.US, "%.0f°C", it) } ?: "--°C"
+
+        val cpuPct = live?.cpuUsagePercent?.let { "$it%" } ?: "--%"
+        val cpuClocks = live?.cpuCurFreqsKhz
+            ?.entries
+            ?.sortedBy { it.key }
+            ?.joinToString("/") { (_, khz) -> compactKhz(khz) }
+            ?.ifEmpty { "--" } ?: "--"
+        val cpuTempStr = live?.cpuTempC?.let { String.format(Locale.US, "%.0f°C", it) } ?: "--°C"
+
+        val gpuPct = live?.gpuBusyPercent?.let { "$it%" } ?: "--%"
+        val gpuCurStr = live?.gpuCurFreqHz?.let { FreqFormatter.formatHz(it) } ?: "--"
+        val gpuCapStr = live?.gpuMaxFreqHz?.let { "/${FreqFormatter.formatHz(it)}" }.orEmpty()
+        val gpuTempStr = live?.gpuTempC?.let { String.format(Locale.US, "%.0f°C", it) } ?: "--°C"
+
+        val ramCompact = if (live?.ramUsedMb != null && live.ramTotalMb != null && live.ramTotalMb > 0L) {
+            val usedGb = live.ramUsedMb / 1024.0
+            val totalGb = live.ramTotalMb / 1024.0
+            val pct = ((live.ramUsedMb.toDouble() / live.ramTotalMb.toDouble()) * 100.0).roundToInt()
+            String.format(Locale.US, "RAM %d%% %.1f/%.1fG", pct, usedGb, totalGb)
+        } else {
+            "RAM --"
+        }
+
+        if (isHorizontal) {
+            val sb = SpannableStringBuilder()
+            fun appendColored(text: String, color: Int, bold: Boolean = false) {
+                val start = sb.length
+                sb.append(text)
+                sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (bold) {
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            fun appendSep() = appendColored(" | ", HUD_SEP_COLOR)
+
+            appendColored(profileName, accentColor, bold = true)
+            appendSep()
+            appendColored(fpsFrameStr, HUD_GPU_COLOR, bold = true)
+            if (powerStr != null) {
+                appendSep()
+                appendColored(powerStr, powerColor, bold = true)
+            }
+            appendSep()
+            appendColored("BAT $battPctStr$battTempStr", HUD_BATT_COLOR)
+            appendSep()
+            appendColored("CPU $cpuPct $cpuTempStr", HUD_CPU_COLOR)
+            appendSep()
+            appendColored("GPU $gpuPct $gpuCurStr $gpuTempStr", HUD_GPU_COLOR)
+            appendSep()
+            appendColored("SOC $socTempStr", HUD_WARN_COLOR)
+            appendSep()
+            appendColored(ramCompact, HUD_RAM_COLOR)
+
+            hudHorizontalText?.text = sb
+        } else {
+            hudProfileText?.apply {
+                text = profileName
+                setTextColor(accentColor)
+            }
+
+            hudFpsPowerText?.apply {
+                text = listOfNotNull(fpsFrameStr, powerStr).joinToString(" • ")
+                setTextColor(powerColor)
+            }
+
+            hudBattSocText?.text = "BAT $battPctStr$battTempStr • SOC $socTempStr"
+            hudCpuText?.text = "CPU $cpuPct $cpuClocks $cpuTempStr"
+            hudGpuText?.text = "GPU $gpuPct $gpuCurStr$gpuCapStr $gpuTempStr"
+            hudRamText?.text = ramCompact
+        }
+
+        if (updateFlags) {
+            params.flags = buildHudWindowFlags(settings.hudTouchThrough)
+            runCatching { windowManager.updateViewLayout(container, params) }
+        }
+    }
+
+    private fun compactKhz(khz: Long): String {
+        return if (khz >= 1_000_000L) {
+            String.format(Locale.US, "%.2fG", khz / 1_000_000.0)
+        } else {
+            "${khz / 1000L}M"
+        }
+    }
+
+    // =========================================================================
+    // Shared Actions, Haptics & Visibility Filtering
+    // =========================================================================
+
+    private fun performBubbleHaptic(view: View, isLongPress: Boolean) {
+        if (!currentSettings.hapticFeedbackEnabled) return
+
+        val effectId = if (isLongPress) {
+            VibrationEffect.EFFECT_HEAVY_CLICK
+        } else {
+            VibrationEffect.EFFECT_CLICK
+        }
+
+        val vibrated = runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = getSystemService(VibratorManager::class.java)
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createPredefined(effectId))
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        if (!vibrated) {
+            val feedbackConstant = if (isLongPress) {
+                HapticFeedbackConstants.LONG_PRESS
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            view.performHapticFeedback(feedbackConstant)
+        }
+    }
+
+    private fun handleBubbleTap() {
+        when (currentSettings.tapActionMode) {
+            OverlayTapAction.DIALOG -> openProfilePickerDialog()
+            OverlayTapAction.CYCLE_PROFILES -> triggerProfileCycle()
+        }
+    }
+
+    private fun openProfilePickerDialog() {
+        startActivity(ProfilePickerActivity.createLaunchIntent(this))
+    }
+
+    private fun triggerProfileCycle() {
+        serviceScope.launch {
+            try {
+                val cycled = controller.cycleToNextProfile()
+                if (cycled != null) {
+                    val (profile, result) = cycled
+                    val toastMsg = if (result.success) {
+                        "FreqDeck: ${profile.name}"
+                    } else {
+                        result.message
+                    }
+                    Toast.makeText(
+                        applicationContext,
+                        toastMsg,
+                        if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        applicationContext,
+                        "No profiles available to cycle",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    applicationContext,
+                    "Profile switch failed: ${e.localizedMessage}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun syncForegroundFilterLoop(settings: OverlaySettings) {
+        foregroundFilterJob?.cancel()
+
+        if (!settings.onlyShowInManagedApps || !OverlayPermissionHelper.hasUsageStatsPermission(this)) {
+            isManagedAppVisible = true
+            applyManagedVisibility()
+            return
+        }
+
+        foregroundAppMonitor.reset()
+        foregroundFilterJob = serviceScope.launch {
+            while (isActive) {
+                val fgPackage = foregroundAppMonitor.getCurrentForegroundPackage()
+                isManagedAppVisible = fgPackage != null && fgPackage in currentSettings.managedAppPackages
+                applyManagedVisibility()
+                delay(FOREGROUND_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun applyManagedVisibility() {
+        val vis = if (isManagedAppVisible) View.VISIBLE else View.GONE
+        bubbleContainer?.visibility = vis
+        hudContainer?.visibility = vis
+    }
+
+    private fun getScreenDimensionsPx(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            metrics.widthPixels to metrics.heightPixels
+        }
+    }
+
+    private fun parseAccentColor(hex: String?): Int {
+        if (hex.isNullOrBlank()) return DEFAULT_ACCENT_COLOR
+        return runCatching { hex.toColorInt() }.getOrDefault(DEFAULT_ACCENT_COLOR)
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp.toFloat(),
+            resources.displayMetrics
+        ).roundToInt()
+    }
+
+    private fun dpToPx(dp: Float): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp,
+            resources.displayMetrics
+        ).roundToInt()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "freqdeck_overlay_channel"
+        private const val NOTIFICATION_ID = 2042
+        private const val REQ_OPEN_APP = 3001
+        private const val REQ_SWITCH_PROFILE = 3002
+        private const val REQ_STOP_SERVICE = 3003
+
+        private const val EDGE_MARGIN_DP = 10
+        private const val TOP_SAFE_MARGIN_DP = 32
+        private const val BOTTOM_SAFE_MARGIN_DP = 32
+        private const val HUD_MIN_WIDTH_DP = 228
+        private const val SNAP_DURATION_MS = 220L
+        private const val FOREGROUND_POLL_INTERVAL_MS = 1000L
+        private const val HUD_POLL_INTERVAL_MS = 1000L
+
+        private val BUBBLE_FILL_COLOR = "#E6191F2D".toColorInt()
+        private val HUD_FILL_COLOR = "#D910141C".toColorInt()
+        private val DEFAULT_ACCENT_COLOR = "#00E5FF".toColorInt()
+        private val HUD_BATT_COLOR = "#FFE082".toColorInt()
+        private val HUD_CPU_COLOR = "#97F0FF".toColorInt()
+        private val HUD_GPU_COLOR = "#73FF9C".toColorInt()
+        private val HUD_RAM_COLOR = "#E0E6F0".toColorInt()
+        private val HUD_WARN_COLOR = "#FFDF9E".toColorInt()
+        private val HUD_SEP_COLOR = "#64748B".toColorInt()
+
+        const val ACTION_START = "com.example.freqdeck.action.START_OVERLAY"
+        const val ACTION_STOP = "com.example.freqdeck.action.STOP_OVERLAY"
+        const val ACTION_CYCLE_NEXT = "com.example.freqdeck.action.CYCLE_NEXT_PROFILE"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isBubbleRunning = MutableStateFlow(false)
+        val isBubbleRunning: StateFlow<Boolean> = _isBubbleRunning.asStateFlow()
+
+        private val _isHudRunning = MutableStateFlow(false)
+        val isHudRunning: StateFlow<Boolean> = _isHudRunning.asStateFlow()
+
+        fun start(context: Context) {
+            val intent = Intent(context, FloatingOverlayService::class.java).apply {
+                action = ACTION_START
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, FloatingOverlayService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.stopService(intent)
+        }
+    }
+}

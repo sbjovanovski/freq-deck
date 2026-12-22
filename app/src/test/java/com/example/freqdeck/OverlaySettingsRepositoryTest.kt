@@ -1,0 +1,142 @@
+package com.example.freqdeck
+
+import com.example.freqdeck.data.backend.MockSysfsBackend
+import com.example.freqdeck.data.backend.MockTopologyType
+import com.example.freqdeck.data.model.HudLayoutMode
+import com.example.freqdeck.data.model.OverlaySettings
+import com.example.freqdeck.data.model.OverlayTapAction
+import com.example.freqdeck.data.preset.RecommendedPresetGenerator
+import com.example.freqdeck.data.repository.OverlaySettingsRepository
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class OverlaySettingsRepositoryTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private lateinit var storageDir: File
+    private lateinit var repository: OverlaySettingsRepository
+
+    @Before
+    fun setup() {
+        storageDir = tempFolder.newFolder("overlay_settings_test")
+        repository = OverlaySettingsRepository(storageDir)
+    }
+
+    @Test
+    fun initialLoad_returnsSanitizedDefaults() {
+        val settings = repository.settings.value
+        assertFalse(settings.overlayEnabled)
+        assertEquals(OverlaySettings.DEFAULT_BUBBLE_SIZE_DP, settings.bubbleSizeDp)
+        assertEquals(OverlaySettings.DEFAULT_BUBBLE_OPACITY, settings.bubbleOpacity, 0.001f)
+        assertTrue(settings.edgeSnapEnabled)
+        assertTrue(settings.hapticFeedbackEnabled)
+        assertFalse(settings.applyOnBootEnabled)
+        assertNull(settings.bootProfileId)
+        assertEquals(OverlayTapAction.DIALOG, settings.tapActionMode)
+        assertTrue(settings.cycleProfileIds.isEmpty())
+        assertFalse(settings.onlyShowInManagedApps)
+        assertTrue(settings.managedAppPackages.isEmpty())
+    }
+
+    @Test
+    fun updates_clampSizeAndOpacityAndPersistAcrossInstances() {
+        repository.setOverlayEnabled(true)
+        repository.setBubbleSizeDp(120) // Above max -> clamped
+        repository.setBubbleOpacity(0.05f) // Below min -> clamped
+        repository.setEdgeSnapEnabled(false)
+        repository.setHapticFeedbackEnabled(false)
+        repository.setApplyOnBootEnabled(true)
+        repository.setBootProfileId("preset_balanced")
+        repository.setHudEnabled(true)
+        repository.setHudOpacity(0.10f) // Below min -> clamped
+        repository.setHudTouchThrough(true)
+        repository.setHudLayoutMode(HudLayoutMode.HORIZONTAL)
+        repository.updateHudPosition(42, 0)
+        repository.setTapActionMode(OverlayTapAction.CYCLE_PROFILES)
+        repository.setOnlyShowInManagedApps(true)
+        repository.toggleManagedAppPackage("com.example.game")
+        repository.updateBubblePosition(36, 480)
+
+        val reloaded = OverlaySettingsRepository(storageDir).settings.value
+        assertTrue(reloaded.overlayEnabled)
+        assertEquals(OverlaySettings.MAX_BUBBLE_SIZE_DP, reloaded.bubbleSizeDp)
+        assertEquals(OverlaySettings.MIN_BUBBLE_OPACITY, reloaded.bubbleOpacity, 0.001f)
+        assertFalse(reloaded.edgeSnapEnabled)
+        assertFalse(reloaded.hapticFeedbackEnabled)
+        assertTrue(reloaded.applyOnBootEnabled)
+        assertEquals("preset_balanced", reloaded.bootProfileId)
+        assertTrue(reloaded.hudEnabled)
+        assertEquals(OverlaySettings.MIN_HUD_OPACITY, reloaded.hudOpacity, 0.001f)
+        assertTrue(reloaded.hudTouchThrough)
+        assertEquals(HudLayoutMode.HORIZONTAL, reloaded.hudLayoutMode)
+        assertEquals(42, reloaded.lastHudX)
+        assertEquals(0, reloaded.lastHudY)
+        assertEquals(OverlayTapAction.CYCLE_PROFILES, reloaded.tapActionMode)
+        assertTrue(reloaded.onlyShowInManagedApps)
+        assertTrue("com.example.game" in reloaded.managedAppPackages)
+        assertEquals(36, reloaded.lastBubbleX)
+        assertEquals(480, reloaded.lastBubbleY)
+    }
+
+    @Test
+    fun resolveNextCycleProfile_cyclesConfiguredSubsetInOrder() {
+        val topology = MockSysfsBackend.getMockTopology(MockTopologyType.THREE_CLUSTER)
+        val presets = RecommendedPresetGenerator.generatePresets(topology)
+
+        repository.setCycleProfileIds(listOf("preset_balanced", "preset_low", "preset_ultra_low"))
+
+        // Starting from unselected profile -> picks first in cycle subset
+        val first = repository.resolveNextCycleProfile(presets, "preset_stock")
+        assertNotNull(first)
+        assertEquals("preset_balanced", first?.id)
+
+        // Balanced -> Low Power -> Ultra Low -> wraps to Balanced
+        val second = repository.resolveNextCycleProfile(presets, "preset_balanced")
+        assertEquals("preset_low", second?.id)
+
+        val third = repository.resolveNextCycleProfile(presets, "preset_low")
+        assertEquals("preset_ultra_low", third?.id)
+
+        val wrapped = repository.resolveNextCycleProfile(presets, "preset_ultra_low")
+        assertEquals("preset_balanced", wrapped?.id)
+    }
+
+    @Test
+    fun resolveNextCycleProfile_fallsBackToAllProfilesWhenSubsetEmptyOrStale() {
+        val topology = MockSysfsBackend.getMockTopology(MockTopologyType.TWO_CLUSTER)
+        val presets = RecommendedPresetGenerator.generatePresets(topology)
+
+        repository.setCycleProfileIds(listOf("deleted_profile_id"))
+        val next = repository.resolveNextCycleProfile(presets, presets[0].id)
+        assertEquals(presets[1].id, next?.id)
+
+        assertNull(repository.resolveNextCycleProfile(emptyList(), null))
+    }
+
+    @Test
+    fun toggleCycleProfileId_andToggleManagedAppPackage_addAndRemoveCorrectly() {
+        repository.toggleCycleProfileId("p1")
+        repository.toggleCycleProfileId("p2")
+        assertEquals(listOf("p1", "p2"), repository.settings.value.cycleProfileIds)
+
+        repository.toggleCycleProfileId("p1")
+        assertEquals(listOf("p2"), repository.settings.value.cycleProfileIds)
+
+        repository.toggleManagedAppPackage("com.game.one")
+        repository.toggleManagedAppPackage("com.game.two")
+        assertEquals(setOf("com.game.one", "com.game.two"), repository.settings.value.managedAppPackages)
+
+        repository.toggleManagedAppPackage("com.game.one")
+        assertEquals(setOf("com.game.two"), repository.settings.value.managedAppPackages)
+    }
+}

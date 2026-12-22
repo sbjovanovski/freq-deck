@@ -1,0 +1,295 @@
+package com.example.freqdeck.data
+
+import android.content.Context
+import com.example.freqdeck.data.backend.MockSysfsBackend
+import com.example.freqdeck.data.backend.MockTopologyType
+import com.example.freqdeck.data.backend.RootSysfsBackend
+import com.example.freqdeck.data.backend.SysfsBackend
+import com.example.freqdeck.data.model.ApplyResult
+import com.example.freqdeck.data.model.DeviceTopology
+import com.example.freqdeck.data.model.LiveHardwareState
+import com.example.freqdeck.data.model.OverlaySettings
+import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.preset.RecommendedPresetGenerator
+import com.example.freqdeck.data.repository.OverlaySettingsRepository
+import com.example.freqdeck.data.repository.ProfileRepository
+import com.example.freqdeck.service.ClockForgeTileService
+import com.example.freqdeck.service.FloatingOverlayService
+import com.example.freqdeck.ui.BackendType
+import com.example.freqdeck.util.OverlayPermissionHelper
+import com.example.freqdeck.util.SystemTelemetryHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Process-wide coordinator shared by [com.example.freqdeck.ui.MainViewModel],
+ * [ClockForgeTileService], [com.example.freqdeck.ui.picker.ProfilePickerActivity],
+ * and [com.example.freqdeck.service.FloatingOverlayService] so all entry points stay
+ * synchronized on active profile, hardware topology, backend selection, and overlay settings.
+ */
+class FreqDeckController private constructor(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    val profileRepository = ProfileRepository(appContext)
+    val overlaySettingsRepository = OverlaySettingsRepository(appContext)
+
+    private val initMutex = Mutex()
+    private val applyMutex = Mutex()
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val mockBackend = MockSysfsBackend(readSavedMockTopology())
+    private val rootBackend = RootSysfsBackend()
+
+    private val _backendType = MutableStateFlow(readSavedBackendType())
+    val backendType: StateFlow<BackendType> = _backendType.asStateFlow()
+
+    private val _mockTopologyType = MutableStateFlow(readSavedMockTopology())
+    val mockTopologyType: StateFlow<MockTopologyType> = _mockTopologyType.asStateFlow()
+
+    private val _deviceTopology = MutableStateFlow<DeviceTopology?>(null)
+    val deviceTopology: StateFlow<DeviceTopology?> = _deviceTopology.asStateFlow()
+
+    private val _liveState = MutableStateFlow<LiveHardwareState?>(null)
+    val liveState: StateFlow<LiveHardwareState?> = _liveState.asStateFlow()
+
+    private val _isApplyingProfile = MutableStateFlow(false)
+    val isApplyingProfile: StateFlow<Boolean> = _isApplyingProfile.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _isRootGranted = MutableStateFlow<Boolean?>(null)
+    val isRootGranted: StateFlow<Boolean?> = _isRootGranted.asStateFlow()
+
+    val profiles: StateFlow<List<Profile>> = profileRepository.profiles
+    val activeProfile: StateFlow<Profile?> = profileRepository.activeProfile
+    val overlaySettings: StateFlow<OverlaySettings> = overlaySettingsRepository.settings
+
+    private var currentBackend: SysfsBackend = resolveBackend(_backendType.value, _mockTopologyType.value)
+
+    private fun resolveBackend(type: BackendType, mockType: MockTopologyType): SysfsBackend {
+        return when (type) {
+            BackendType.MOCK -> {
+                mockBackend.setTopologyType(mockType)
+                mockBackend
+            }
+            BackendType.ROOT -> rootBackend
+        }
+    }
+
+    private fun readSavedBackendType(): BackendType {
+        val raw = prefs.getString(KEY_BACKEND_TYPE, BackendType.MOCK.name)
+        return runCatching { BackendType.valueOf(raw ?: BackendType.MOCK.name) }
+            .getOrDefault(BackendType.MOCK)
+    }
+
+    private fun readSavedMockTopology(): MockTopologyType {
+        val raw = prefs.getString(KEY_MOCK_TOPOLOGY, MockTopologyType.THREE_CLUSTER.name)
+        return runCatching { MockTopologyType.valueOf(raw ?: MockTopologyType.THREE_CLUSTER.name) }
+            .getOrDefault(MockTopologyType.THREE_CLUSTER)
+    }
+
+    suspend fun ensureInitialized(): DeviceTopology {
+        _deviceTopology.value?.let { return it }
+        return initializeBackend(_backendType.value, _mockTopologyType.value)
+    }
+
+    suspend fun initializeBackend(type: BackendType, mockType: MockTopologyType): DeviceTopology {
+        return initMutex.withLock {
+            _isRefreshing.value = true
+            _backendType.value = type
+            _mockTopologyType.value = mockType
+            prefs.edit()
+                .putString(KEY_BACKEND_TYPE, type.name)
+                .putString(KEY_MOCK_TOPOLOGY, mockType.name)
+                .apply()
+
+            currentBackend = resolveBackend(type, mockType)
+
+            try {
+                _isRootGranted.value = if (type == BackendType.ROOT) {
+                    rootBackend.checkRootGranted(forceRetry = true)
+                } else {
+                    null
+                }
+
+                val topology = currentBackend.discoverTopology()
+                _deviceTopology.value = topology
+
+                val existingProfiles = profileRepository.loadProfiles()
+                val allProfilesEmpty = existingProfiles.isNotEmpty() &&
+                    existingProfiles.all { it.cpuMaxFreqsKhz.isEmpty() && it.gpuMaxFreqHz == null }
+                if ((existingProfiles.isEmpty() || allProfilesEmpty) && topology.cpuPolicies.isNotEmpty()) {
+                    profileRepository.initializeWithRecommendedPresets(topology)
+                }
+
+                // Seed default cycle subset if unset so 1-tap cycling works out-of-the-box
+                val currentOverlay = overlaySettingsRepository.settings.value
+                if (currentOverlay.cycleProfileIds.isEmpty()) {
+                    val defaultCycleIds = profileRepository.profiles.value
+                        .filter { it.id in DEFAULT_CYCLE_IDS }
+                        .map { it.id }
+                    if (defaultCycleIds.isNotEmpty()) {
+                        overlaySettingsRepository.setCycleProfileIds(defaultCycleIds)
+                    }
+                }
+
+                _liveState.value = runCatching { enrichLiveState(currentBackend.readCurrentState(topology)) }.getOrNull()
+                ClockForgeTileService.requestTileUpdate(appContext)
+                topology
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
+    suspend fun refreshLiveState(): LiveHardwareState? {
+        val topology = _deviceTopology.value ?: return null
+        return runCatching {
+            val state = enrichLiveState(currentBackend.readCurrentState(topology))
+            _liveState.value = state
+            state
+        }.getOrNull()
+    }
+
+    private fun enrichLiveState(raw: LiveHardwareState): LiveHardwareState {
+        val ram = SystemTelemetryHelper.readRamUsageMb(appContext)
+        val battFallback = if (raw.powerWatts == null || raw.batteryTempC == null || raw.batteryPercent == null) {
+            SystemTelemetryHelper.readBatteryFallback(appContext)
+        } else {
+            null
+        }
+        return raw.copy(
+            ramUsedMb = raw.ramUsedMb ?: ram?.first,
+            ramTotalMb = raw.ramTotalMb ?: ram?.second,
+            powerWatts = raw.powerWatts ?: battFallback?.powerWatts,
+            batteryPercent = raw.batteryPercent ?: battFallback?.batteryPercent,
+            batteryTempC = raw.batteryTempC ?: battFallback?.batteryTempC,
+            isCharging = raw.isCharging || (battFallback?.isCharging == true)
+        )
+    }
+
+    suspend fun applyProfile(profile: Profile): ApplyResult {
+        return applyMutex.withLock {
+            _isApplyingProfile.value = true
+            try {
+                val topology = ensureInitialized()
+                val result = currentBackend.applyProfile(profile, topology)
+                if (_backendType.value == BackendType.ROOT) {
+                    val hasRoot = result.success || result.actualCpuMaxFreqsKhz.isNotEmpty()
+                    _isRootGranted.value = hasRoot
+                    if (!hasRoot) {
+                        return@withLock result
+                    }
+                }
+                profileRepository.setActiveProfileId(profile.id)
+                // Immediately update cached max limits so UI/HUD reflects the switch with zero delay,
+                // then refresh full telemetry asynchronously without blocking the picker close.
+                _liveState.value?.let { prev ->
+                    _liveState.value = prev.copy(
+                        cpuMaxFreqsKhz = if (result.actualCpuMaxFreqsKhz.isNotEmpty()) {
+                            result.actualCpuMaxFreqsKhz
+                        } else {
+                            prev.cpuMaxFreqsKhz
+                        },
+                        gpuMaxFreqHz = result.actualGpuMaxFreqHz ?: prev.gpuMaxFreqHz
+                    )
+                }
+                ClockForgeTileService.requestTileUpdate(appContext)
+                backgroundScope.launch {
+                    refreshLiveState()
+                }
+                result
+            } finally {
+                _isApplyingProfile.value = false
+            }
+        }
+    }
+
+    /**
+     * Toggles the Floating Performance HUD from any entry point (Settings or Floating Picker).
+     * Returns false if overlay permission is missing.
+     */
+    fun toggleHudOverlay(enabled: Boolean): Boolean {
+        if (enabled) {
+            if (!OverlayPermissionHelper.canDrawOverlays(appContext)) {
+                return false
+            }
+            overlaySettingsRepository.setHudEnabled(true)
+            FloatingOverlayService.start(appContext)
+        } else {
+            overlaySettingsRepository.setHudEnabled(false)
+            if (!overlaySettingsRepository.settings.value.overlayEnabled) {
+                FloatingOverlayService.stop(appContext)
+            }
+        }
+        return true
+    }
+
+    suspend fun applyStockProfile(): ApplyResult? {
+        val topology = ensureInitialized()
+        val stockProfile = profiles.value.find { it.isStock }
+            ?: RecommendedPresetGenerator.generatePresets(topology).find { it.isStock }
+            ?: return null
+        return applyProfile(stockProfile)
+    }
+
+    suspend fun cycleToNextProfile(): Pair<Profile, ApplyResult>? {
+        ensureInitialized()
+        val allProfiles = profileRepository.profiles.value
+        val next = overlaySettingsRepository.resolveNextCycleProfile(
+            allProfiles = allProfiles,
+            currentActiveProfileId = profileRepository.activeProfile.value?.id
+        ) ?: return null
+        val result = applyProfile(next)
+        return next to result
+    }
+
+    fun saveProfile(profile: Profile) {
+        profileRepository.saveProfile(profile)
+        ClockForgeTileService.requestTileUpdate(appContext)
+    }
+
+    fun deleteProfile(id: String) {
+        profileRepository.deleteProfile(id)
+        val currentSettings = overlaySettingsRepository.settings.value
+        if (id in currentSettings.cycleProfileIds) {
+            overlaySettingsRepository.setCycleProfileIds(currentSettings.cycleProfileIds.filterNot { it == id })
+        }
+        if (currentSettings.bootProfileId == id) {
+            overlaySettingsRepository.setBootProfileId(null)
+        }
+        ClockForgeTileService.requestTileUpdate(appContext)
+    }
+
+    fun generateRecommendedPresets() {
+        val topology = _deviceTopology.value ?: return
+        profileRepository.initializeWithRecommendedPresets(topology)
+        ClockForgeTileService.requestTileUpdate(appContext)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "freqdeck_runtime_prefs"
+        private const val KEY_BACKEND_TYPE = "backend_type"
+        private const val KEY_MOCK_TOPOLOGY = "mock_topology"
+        private val DEFAULT_CYCLE_IDS = setOf("preset_balanced", "preset_low", "preset_ultra_low")
+
+        @Volatile
+        private var instance: FreqDeckController? = null
+
+        fun getInstance(context: Context): FreqDeckController {
+            return instance ?: synchronized(this) {
+                instance ?: FreqDeckController(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
