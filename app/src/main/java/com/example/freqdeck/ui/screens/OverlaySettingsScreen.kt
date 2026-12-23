@@ -1,6 +1,7 @@
 package com.example.freqdeck.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -83,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -92,6 +95,7 @@ import com.example.freqdeck.data.model.HudLayoutMode
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.OverlayTapAction
 import com.example.freqdeck.data.preset.RecommendedPresetGenerator
+import com.example.freqdeck.data.update.GitHubUpdateChecker
 import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
 import com.example.freqdeck.ui.picker.ProfilePickerActivity
@@ -123,6 +127,7 @@ fun OverlaySettingsScreen(
     onSetOnlyShowInManagedApps: (Boolean) -> Unit,
     onToggleManagedAppPackage: (String) -> Unit,
     onLoadInstalledApps: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1039,6 +1044,64 @@ fun OverlaySettingsScreen(
                     }
                 }
             }
+
+            // 7. GitHub APK Updates Card
+            item {
+                val updateState = state.updateState
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        SectionHeader(
+                            icon = Icons.Rounded.SystemUpdate,
+                            title = "App Updates (GitHub)",
+                            subtitle = "Installed v${updateState.currentVersionName} • ${GitHubUpdateChecker.REPO_SLUG}"
+                        )
+                        if (!updateState.statusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = updateState.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onCheckForUpdates,
+                                enabled = !updateState.isChecking && !updateState.isDownloading,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            ) {
+                                Text(
+                                    text = if (updateState.isChecking) "Checking..." else "Check for Updates",
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        GitHubUpdateChecker.RELEASES_PAGE_URL.toUri()
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Releases Page", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1319,6 +1382,7 @@ fun OverlaySettingsScreenPreview() {
             onSetOnlyShowInManagedApps = {},
             onToggleManagedAppPackage = {},
             onLoadInstalledApps = {},
+            onCheckForUpdates = {},
             onShowMessage = {}
         )
     }

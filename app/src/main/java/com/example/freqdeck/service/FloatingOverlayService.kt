@@ -661,7 +661,8 @@ class FloatingOverlayService : Service() {
             val singleLineTv = TextView(this).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 typeface = Typeface.MONOSPACE
-                setTextColor(HUD_RAM_COLOR)
+                setTextColor(MSI_VALUE_LIGHT)
+                setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 isSingleLine = true
             }
@@ -694,15 +695,17 @@ class FloatingOverlayService : Service() {
             val profileTv = TextView(this).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(DEFAULT_ACCENT_COLOR)
+                setTextColor(MSI_ORANGE_LABEL)
+                setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
 
             val fpsPowerTv = TextView(this).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(HUD_WARN_COLOR)
+                typeface = Typeface.MONOSPACE
+                setTextColor(MSI_FPS_VALUE)
+                setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 setPadding(dpToPx(8), 0, 0, 0)
             }
@@ -715,19 +718,20 @@ class FloatingOverlayService : Service() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 typeface = Typeface.MONOSPACE
                 setTextColor(textColor)
+                setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 setPadding(0, dpToPx(2), 0, 0)
             }
 
-            val battSocTv = metricTextView(HUD_BATT_COLOR)
-            val cpuTv = metricTextView(HUD_CPU_COLOR)
-            val gpuTv = metricTextView(HUD_GPU_COLOR)
-            val ramTv = metricTextView(HUD_RAM_COLOR)
+            val battSocTv = metricTextView(MSI_PWR_VALUE)
+            val cpuTv = metricTextView(MSI_CPU_VALUE)
+            val gpuTv = metricTextView(MSI_GPU_VALUE)
+            val ramTv = metricTextView(MSI_RAM_VALUE)
 
-            container.addView(battSocTv)
-            container.addView(cpuTv)
             container.addView(gpuTv)
+            container.addView(cpuTv)
             container.addView(ramTv)
+            container.addView(battSocTv)
 
             hudProfileText = profileTv
             hudFpsPowerText = fpsPowerTv
@@ -852,9 +856,9 @@ class FloatingOverlayService : Service() {
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpToPx(if (isHorizontal) 8 else 12).toFloat()
-            setColor(HUD_FILL_COLOR)
-            setStroke(dpToPx(1.5f), accentColor)
+            cornerRadius = dpToPx(if (isHorizontal) 6 else 10).toFloat()
+            setColor(MSI_OSD_BG_COLOR)
+            setStroke(dpToPx(1.2f), MSI_BORDER_COLOR)
         }
         container.background = bg
         container.alpha = settings.hudOpacity.coerceIn(
@@ -864,22 +868,24 @@ class FloatingOverlayService : Service() {
 
         val profileName = activeProfile?.name ?: "FreqDeck"
         val fpsVal = live?.currentFps
-        val fpsFrameStr = when {
-            fpsVal != null && fpsVal > 0.5f -> {
-                val ms = 1000f / fpsVal
-                String.format(Locale.US, "%d FPS (%.1fms)", fpsVal.roundToInt(), ms)
-            }
-            fpsVal != null -> "0 FPS (--ms)"
-            else -> "-- FPS (--ms)"
+        val fpsNumStr = when {
+            fpsVal != null && fpsVal > 0.5f -> "${fpsVal.roundToInt()}"
+            fpsVal != null -> "0"
+            else -> "--"
         }
-        val powerStr = live?.powerWatts?.let { watts ->
+        val frameMsStr = when {
+            fpsVal != null && fpsVal > 0.5f -> String.format(Locale.US, "%.1fms", 1000f / fpsVal)
+            else -> "--ms"
+        }
+        val powerLabel = if (live?.isCharging == true) "CHG" else "PWR"
+        val powerValStr = live?.powerWatts?.let { watts ->
             if (live.isCharging) {
-                String.format(Locale.US, "CHG +%.1fW", watts)
+                String.format(Locale.US, "+%.1fW", watts)
             } else {
                 String.format(Locale.US, "%.1fW", watts)
             }
         }
-        val powerColor = if (live?.isCharging == true) HUD_GPU_COLOR else HUD_WARN_COLOR
+        val powerColor = if (live?.isCharging == true) MSI_RAM_LABEL else MSI_PWR_VALUE
 
         val battPctStr = live?.batteryPercent?.let { "$it%" } ?: "--%"
         val battTempStr = live?.batteryTempC?.let { String.format(Locale.US, " %.0f°C", it) }.orEmpty()
@@ -898,61 +904,107 @@ class FloatingOverlayService : Service() {
         val gpuCapStr = live?.gpuMaxFreqHz?.let { "/${FreqFormatter.formatHz(it)}" }.orEmpty()
         val gpuTempStr = live?.gpuTempC?.let { String.format(Locale.US, "%.0f°C", it) } ?: "--°C"
 
-        val ramCompact = if (live?.ramUsedMb != null && live.ramTotalMb != null && live.ramTotalMb > 0L) {
+        val ramValStr = if (live?.ramUsedMb != null && live.ramTotalMb != null && live.ramTotalMb > 0L) {
             val usedGb = live.ramUsedMb / 1024.0
             val totalGb = live.ramTotalMb / 1024.0
             val pct = ((live.ramUsedMb.toDouble() / live.ramTotalMb.toDouble()) * 100.0).roundToInt()
-            String.format(Locale.US, "RAM %d%% %.1f/%.1fG", pct, usedGb, totalGb)
+            String.format(Locale.US, "%d%% %.1f/%.1fG", pct, usedGb, totalGb)
         } else {
-            "RAM --"
+            "--"
+        }
+
+        fun SpannableStringBuilder.appendStyled(text: String, color: Int, bold: Boolean = false) {
+            val start = length
+            append(text)
+            setSpan(ForegroundColorSpan(color), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (bold) {
+                setSpan(StyleSpan(Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
         }
 
         if (isHorizontal) {
             val sb = SpannableStringBuilder()
-            fun appendColored(text: String, color: Int, bold: Boolean = false) {
-                val start = sb.length
-                sb.append(text)
-                sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (bold) {
-                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-            }
-            fun appendSep() = appendColored(" | ", HUD_SEP_COLOR)
+            fun appendSep() = sb.appendStyled(" | ", HUD_SEP_COLOR)
 
-            appendColored(profileName, accentColor, bold = true)
+            sb.appendStyled(profileName.uppercase(Locale.US), accentColor, bold = true)
             appendSep()
-            appendColored(fpsFrameStr, HUD_GPU_COLOR, bold = true)
-            if (powerStr != null) {
+            sb.appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
+            sb.appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
+            sb.appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+            if (powerValStr != null) {
                 appendSep()
-                appendColored(powerStr, powerColor, bold = true)
+                sb.appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
+                sb.appendStyled(powerValStr, powerColor)
             }
             appendSep()
-            appendColored("BAT $battPctStr$battTempStr", HUD_BATT_COLOR)
+            sb.appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
+            sb.appendStyled("$gpuTempStr $gpuPct $gpuCurStr", MSI_GPU_VALUE)
             appendSep()
-            appendColored("CPU $cpuPct $cpuTempStr", HUD_CPU_COLOR)
+            sb.appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
+            sb.appendStyled("$cpuTempStr $cpuPct", MSI_CPU_VALUE)
             appendSep()
-            appendColored("GPU $gpuPct $gpuCurStr $gpuTempStr", HUD_GPU_COLOR)
+            sb.appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
+            sb.appendStyled(socTempStr, MSI_SOC_VALUE)
             appendSep()
-            appendColored("SOC $socTempStr", HUD_WARN_COLOR)
+            sb.appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
+            sb.appendStyled(ramValStr, MSI_RAM_VALUE)
             appendSep()
-            appendColored(ramCompact, HUD_RAM_COLOR)
+            sb.appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
+            sb.appendStyled("$battPctStr$battTempStr", MSI_PWR_VALUE)
 
             hudHorizontalText?.text = sb
         } else {
             hudProfileText?.apply {
-                text = profileName
+                text = profileName.uppercase(Locale.US)
                 setTextColor(accentColor)
             }
 
-            hudFpsPowerText?.apply {
-                text = listOfNotNull(fpsFrameStr, powerStr).joinToString(" • ")
-                setTextColor(powerColor)
+            // Header right: bold FPS + frametime ms + Power
+            val fpsHeader = SpannableStringBuilder().apply {
+                appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
+                appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
+                appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+                if (powerValStr != null) {
+                    appendStyled(" • ", HUD_SEP_COLOR)
+                    appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
+                    appendStyled(powerValStr, powerColor)
+                }
             }
+            hudFpsPowerText?.text = fpsHeader
 
-            hudBattSocText?.text = "BAT $battPctStr$battTempStr • SOC $socTempStr"
-            hudCpuText?.text = "CPU $cpuPct $cpuClocks $cpuTempStr"
-            hudGpuText?.text = "GPU $gpuPct $gpuCurStr$gpuCapStr $gpuTempStr"
-            hudRamText?.text = ramCompact
+            // GPU line (MSI Afterburner signature top metric in bold orange)
+            val gpuLine = SpannableStringBuilder().apply {
+                appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
+                appendStyled("$gpuTempStr  ", MSI_GPU_TEMP)
+                appendStyled("$gpuPct  ", MSI_GPU_VALUE)
+                appendStyled("$gpuCurStr$gpuCapStr", MSI_VALUE_LIGHT)
+            }
+            hudGpuText?.text = gpuLine
+
+            // CPU line (classic RTSS cyan-blue bold label)
+            val cpuLine = SpannableStringBuilder().apply {
+                appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
+                appendStyled("$cpuTempStr  ", MSI_CPU_TEMP)
+                appendStyled("$cpuPct  ", MSI_CPU_VALUE)
+                appendStyled(cpuClocks, MSI_VALUE_LIGHT)
+            }
+            hudCpuText?.text = cpuLine
+
+            // BAT + SOC line (bold amber & violet labels)
+            val battSocLine = SpannableStringBuilder().apply {
+                appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
+                appendStyled("$battPctStr$battTempStr  ", MSI_PWR_VALUE)
+                appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
+                appendStyled(socTempStr, MSI_SOC_VALUE)
+            }
+            hudBattSocText?.text = battSocLine
+
+            // RAM line (bold RTSS neon green label)
+            val ramLine = SpannableStringBuilder().apply {
+                appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
+                appendStyled(ramValStr, MSI_RAM_VALUE)
+            }
+            hudRamText?.text = ramLine
         }
 
         if (updateFlags) {
@@ -1127,14 +1179,29 @@ class FloatingOverlayService : Service() {
         private const val HUD_POLL_INTERVAL_MS = 1000L
 
         private val BUBBLE_FILL_COLOR = "#E6191F2D".toColorInt()
-        private val HUD_FILL_COLOR = "#D910141C".toColorInt()
         private val DEFAULT_ACCENT_COLOR = "#00E5FF".toColorInt()
-        private val HUD_BATT_COLOR = "#FFE082".toColorInt()
-        private val HUD_CPU_COLOR = "#97F0FF".toColorInt()
-        private val HUD_GPU_COLOR = "#73FF9C".toColorInt()
-        private val HUD_RAM_COLOR = "#E0E6F0".toColorInt()
-        private val HUD_WARN_COLOR = "#FFDF9E".toColorInt()
-        private val HUD_SEP_COLOR = "#64748B".toColorInt()
+
+        // MSI Afterburner / RTSS OSD Color Palette
+        private val MSI_OSD_BG_COLOR = "#CC0A0D12".toColorInt()
+        private val MSI_BORDER_COLOR = "#99FF6D00".toColorInt()
+        private val MSI_TEXT_SHADOW = "#E6000000".toColorInt()
+        private val MSI_ORANGE_LABEL = "#FF6D00".toColorInt()
+        private val MSI_GPU_LABEL = "#FF6D00".toColorInt()
+        private val MSI_GPU_TEMP = "#FF9100".toColorInt()
+        private val MSI_GPU_VALUE = "#FFAB40".toColorInt()
+        private val MSI_CPU_LABEL = "#29B6F6".toColorInt()
+        private val MSI_CPU_TEMP = "#4FC3F7".toColorInt()
+        private val MSI_CPU_VALUE = "#81D4FA".toColorInt()
+        private val MSI_RAM_LABEL = "#00E676".toColorInt()
+        private val MSI_RAM_VALUE = "#B9F6CA".toColorInt()
+        private val MSI_PWR_LABEL = "#FFD600".toColorInt()
+        private val MSI_PWR_VALUE = "#FFE57F".toColorInt()
+        private val MSI_SOC_LABEL = "#E040FB".toColorInt()
+        private val MSI_SOC_VALUE = "#EA80FC".toColorInt()
+        private val MSI_FPS_LABEL = "#FF5722".toColorInt()
+        private val MSI_FPS_VALUE = "#FFCC80".toColorInt()
+        private val MSI_VALUE_LIGHT = "#F1F5F9".toColorInt()
+        private val HUD_SEP_COLOR = "#546E7A".toColorInt()
 
         const val ACTION_START = "com.example.freqdeck.action.START_OVERLAY"
         const val ACTION_STOP = "com.example.freqdeck.action.STOP_OVERLAY"
