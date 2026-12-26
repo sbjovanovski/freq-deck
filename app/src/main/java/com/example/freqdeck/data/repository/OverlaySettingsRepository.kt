@@ -154,6 +154,26 @@ class OverlaySettingsRepository(private val storageDir: File) {
         updateSettings { it.copy(managedAppPackages = packages) }
     }
 
+    fun setPerAppAutoSwitchEnabled(enabled: Boolean) {
+        updateSettings { it.copy(perAppAutoSwitchEnabled = enabled) }
+    }
+
+    fun setAppProfileRule(packageName: String, profileId: String?) {
+        updateSettings { current ->
+            val updated = current.perAppProfileRules.toMutableMap()
+            if (profileId.isNullOrBlank()) {
+                updated.remove(packageName)
+            } else {
+                updated[packageName] = profileId
+            }
+            current.copy(perAppProfileRules = updated)
+        }
+    }
+
+    fun setPerAppDefaultProfileId(profileId: String?) {
+        updateSettings { it.copy(perAppDefaultProfileId = profileId) }
+    }
+
     fun updateBubblePosition(x: Int, y: Int) {
         updateSettings { it.copy(lastBubbleX = x, lastBubbleY = y) }
     }

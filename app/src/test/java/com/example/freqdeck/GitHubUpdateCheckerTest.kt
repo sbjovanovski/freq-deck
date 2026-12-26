@@ -9,6 +9,8 @@ class GitHubUpdateCheckerTest {
 
     @Test
     fun isNewerVersion_handlesStandardSemanticVersions() {
+        assertTrue(GitHubUpdateChecker.isNewerVersion("v0.1.1", "v0.1.0"))
+        assertFalse(GitHubUpdateChecker.isNewerVersion("v0.1.0", "v0.1.0"))
         assertTrue(GitHubUpdateChecker.isNewerVersion("v1.0.1", "1.0"))
         assertTrue(GitHubUpdateChecker.isNewerVersion("v1.1.0", "1.0.9"))
         assertTrue(GitHubUpdateChecker.isNewerVersion("2.0.0", "v1.9.9"))

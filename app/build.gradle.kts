@@ -18,6 +18,20 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        val gitTagFromRepo = providers.exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "describe", "--tags", "--abbrev=0")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim() }.orNull
+            ?.takeIf { it.isNotBlank() && !it.contains("fatal", ignoreCase = true) }
+
+        val resolvedGitTag = providers.gradleProperty("appGitTag").orNull?.takeIf { it.isNotBlank() }
+            ?: providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { it.startsWith("v", ignoreCase = true) }
+            ?: gitTagFromRepo
+            ?: "v$versionName"
+
+        buildConfigField("String", "APP_GIT_TAG", "\"$resolvedGitTag\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

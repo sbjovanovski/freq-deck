@@ -54,7 +54,7 @@ jobs:
       - name: Run unit tests & assemble APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug -PappGitTag="${{ steps.meta.outputs.tag }}"
 
       - name: Prepare release APK
         run: |

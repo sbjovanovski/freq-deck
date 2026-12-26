@@ -71,12 +71,16 @@ object GitHubUpdateChecker {
         .followRedirects(true)
         .build()
 
-    suspend fun checkForUpdates(currentVersionName: String): UpdateCheckResult = withContext(Dispatchers.IO) {
+    /**
+     * Checks the official GitHub repository's latest release tag against the currently
+     * installed build's Git tag (e.g. `v0.1.0` -> `v0.1.1`).
+     */
+    suspend fun checkForUpdates(currentGitTag: String): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url(LATEST_RELEASE_API)
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "FreqDeck-Android/$currentVersionName")
+                .header("User-Agent", "FreqDeck-Android/$currentGitTag")
                 .build()
 
             client.newCall(request).execute().use { response ->
@@ -104,10 +108,10 @@ object GitHubUpdateChecker {
                         asset.browserDownloadUrl.isNotBlank()
                 }
 
-                if (isNewerVersion(latestTag, currentVersionName)) {
+                if (isNewerVersion(latestTag, currentGitTag)) {
                     UpdateCheckResult.UpdateAvailable(
                         UpdateInfo(
-                            currentVersion = normalizeVersionDisplay(currentVersionName),
+                            currentVersion = normalizeVersionDisplay(currentGitTag),
                             latestVersion = normalizeVersionDisplay(latestTag),
                             releaseName = dto.name?.takeIf { it.isNotBlank() } ?: latestTag,
                             releaseNotes = dto.body?.trim().orEmpty().ifBlank { "No release notes provided." },
@@ -120,7 +124,7 @@ object GitHubUpdateChecker {
                     )
                 } else {
                     UpdateCheckResult.UpToDate(
-                        currentVersion = normalizeVersionDisplay(currentVersionName),
+                        currentVersion = normalizeVersionDisplay(currentGitTag),
                         latestVersion = normalizeVersionDisplay(latestTag),
                         releaseUrl = releaseUrl
                     )
