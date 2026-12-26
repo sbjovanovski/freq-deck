@@ -1,10 +1,5 @@
 package com.example.freqdeck.ui.screens
 
-import android.Manifest
-import android.content.Intent
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,16 +25,11 @@ import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BubbleChart
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MonitorHeart
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -85,7 +75,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -95,8 +84,6 @@ import com.example.freqdeck.data.model.HudLayoutMode
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.OverlayTapAction
 import com.example.freqdeck.data.preset.RecommendedPresetGenerator
-import com.example.freqdeck.data.update.GitHubUpdateChecker
-import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
 import com.example.freqdeck.ui.picker.ProfilePickerActivity
 import com.example.freqdeck.ui.theme.FreqDeckTheme
@@ -110,6 +97,7 @@ import kotlin.math.roundToInt
 fun OverlaySettingsScreen(
     state: MainUiState,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onSetOverlayEnabled: (Boolean) -> Unit,
     onSetBubbleSizeDp: (Int) -> Unit,
@@ -120,30 +108,16 @@ fun OverlaySettingsScreen(
     onSetHudOpacity: (Float) -> Unit,
     onSetHudTouchThrough: (Boolean) -> Unit,
     onSetHudLayoutMode: (HudLayoutMode) -> Unit,
-    onSetApplyOnBootEnabled: (Boolean) -> Unit,
-    onSetBootProfileId: (String?) -> Unit,
-    onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
     onSetTapActionMode: (OverlayTapAction) -> Unit,
     onToggleCycleProfileId: (String) -> Unit,
     onSetOnlyShowInManagedApps: (Boolean) -> Unit,
     onToggleManagedAppPackage: (String) -> Unit,
     onLoadInstalledApps: () -> Unit,
-    onCheckForUpdates: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showManagedAppsDialog by remember { mutableStateOf(false) }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        onRefreshPermissions()
-        onShowMessage(
-            if (granted) "Notification permission granted"
-            else "Notification permission denied"
-        )
-    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -163,9 +137,9 @@ fun OverlaySettingsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Quick Access & Overlay", fontWeight = FontWeight.Bold)
+                        Text("Overlay & HUD", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "QS Tile, Floating Bubble & Permissions",
+                            text = "QS Tile, Floating Bubble & Performance HUD",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -176,6 +150,15 @@ fun OverlaySettingsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back"
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 },
@@ -191,6 +174,49 @@ fun OverlaySettingsScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (!permissions.canDrawOverlays) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Overlay permission required for Bubble & HUD.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Settings", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Quick Settings Tile Card
             item {
                 Card(
@@ -236,72 +262,7 @@ fun OverlaySettingsScreen(
                 }
             }
 
-            // 2. Permissions Card
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        SectionHeader(
-                            icon = Icons.Rounded.Layers,
-                            title = "Required Permissions",
-                            subtitle = "Enable overlay and usage access for full functionality"
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        PermissionRow(
-                            icon = Icons.Rounded.Layers,
-                            title = "Display Over Other Apps",
-                            description = "Required to draw the floating profile bubble above games and apps.",
-                            granted = permissions.canDrawOverlays,
-                            requiredBadge = "Required",
-                            onGrantClick = {
-                                context.startActivity(
-                                    OverlayPermissionHelper.createOverlayPermissionIntent(context)
-                                )
-                            }
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        PermissionRow(
-                            icon = Icons.Rounded.QueryStats,
-                            title = "Usage Access",
-                            description = "Optional. Detects foreground apps/games for auto-hide filtering.",
-                            granted = permissions.hasUsageStats,
-                            requiredBadge = "App Filter",
-                            onGrantClick = {
-                                context.startActivity(
-                                    OverlayPermissionHelper.createUsageStatsPermissionIntent(context)
-                                )
-                            }
-                        )
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            PermissionRow(
-                                icon = Icons.Rounded.Notifications,
-                                title = "Notifications",
-                                description = "Shows active profile status and quick stop action for the overlay service.",
-                                granted = permissions.hasNotificationPermission,
-                                requiredBadge = "Recommended",
-                                onGrantClick = {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. Master Floating Bubble Control + Appearance
+            // 2. Master Floating Bubble Control + Appearance
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -346,10 +307,8 @@ fun OverlaySettingsScreen(
                                 checked = state.isOverlayRunning,
                                 onCheckedChange = { enabled ->
                                     if (enabled && !permissions.canDrawOverlays) {
-                                        onShowMessage("Grant 'Display over other apps' permission first")
-                                        context.startActivity(
-                                            OverlayPermissionHelper.createOverlayPermissionIntent(context)
-                                        )
+                                        onShowMessage("Grant 'Display over other apps' permission in Settings first")
+                                        onOpenSettings()
                                     } else {
                                         onSetOverlayEnabled(enabled)
                                     }
@@ -359,7 +318,6 @@ fun OverlaySettingsScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Live Bubble Preview
                         val defaultPrimary = MaterialTheme.colorScheme.primary
                         val activeAccent = remember(state.activeProfile?.accentColorHex, defaultPrimary) {
                             val hex = state.activeProfile?.accentColorHex
@@ -402,8 +360,7 @@ fun OverlaySettingsScreen(
                                 }
 
                                 Box(
-                                    modifier = Modifier
-                                        .size(84.dp),
+                                    modifier = Modifier.size(84.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
@@ -428,7 +385,6 @@ fun OverlaySettingsScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Bubble Size Slider
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -456,7 +412,6 @@ fun OverlaySettingsScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        // Bubble Opacity Slider
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -536,7 +491,7 @@ fun OverlaySettingsScreen(
                 }
             }
 
-            // 3b. Floating Performance HUD Card
+            // 3. Floating Performance HUD Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -570,7 +525,7 @@ fun OverlaySettingsScreen(
                                         text = if (state.isHudRunning) {
                                             "Live overlay active (1s refresh)"
                                         } else {
-                                            "CPU, GPU, RAM, Power (W) & Temp over games"
+                                            "MSI-styled FPS, CPU, GPU, RAM, Power & Temps"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (state.isHudRunning) {
@@ -585,10 +540,8 @@ fun OverlaySettingsScreen(
                                 checked = state.isHudRunning,
                                 onCheckedChange = { enabled ->
                                     if (enabled && !permissions.canDrawOverlays) {
-                                        onShowMessage("Grant 'Display over other apps' permission first")
-                                        context.startActivity(
-                                            OverlayPermissionHelper.createOverlayPermissionIntent(context)
-                                        )
+                                        onShowMessage("Grant 'Display over other apps' permission in Settings first")
+                                        onOpenSettings()
                                     } else {
                                         onSetHudEnabled(enabled)
                                     }
@@ -598,7 +551,6 @@ fun OverlaySettingsScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // HUD Layout Mode (Vertical Box vs Single-Line Horizontal Bar)
                         Text(
                             text = "HUD Layout Style",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -633,7 +585,6 @@ fun OverlaySettingsScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // HUD Opacity Slider
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -830,7 +781,7 @@ fun OverlaySettingsScreen(
                 }
             }
 
-            // 5. Foreground App / Game Filter Card
+            // 5. Overlay Foreground App / Game Filter Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -840,8 +791,8 @@ fun OverlaySettingsScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         SectionHeader(
                             icon = Icons.Rounded.Apps,
-                            title = "App / Game Foreground Filter",
-                            subtitle = "Automatically hide the bubble outside selected games or apps"
+                            title = "Overlay App / Game Filter",
+                            subtitle = "Automatically hide the bubble & HUD outside selected games or apps"
                         )
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -851,7 +802,7 @@ fun OverlaySettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Only show in managed apps",
+                                text = "Only show overlays in managed apps",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
@@ -881,7 +832,7 @@ fun OverlaySettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Usage Access permission is required for foreground detection to work.",
+                                        text = "Grant Usage Access in Settings for foreground detection to work.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.weight(1f)
@@ -915,225 +866,6 @@ fun OverlaySettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Manage Apps")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. Boot Profile Automation Card
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        SectionHeader(
-                            icon = Icons.Rounded.PowerSettingsNew,
-                            title = "Startup & Boot Automation",
-                            subtitle = "Automatically apply a profile and/or show the floating button on boot"
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Show floating switcher on boot",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Automatically displays the floating profile button after reboot",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = overlaySettings.autoStartOverlayOnBoot,
-                                onCheckedChange = onSetAutoStartOverlayOnBoot
-                            )
-                        }
-
-                        if (overlaySettings.autoStartOverlayOnBoot && !permissions.canDrawOverlays) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Requires 'Display Over Other Apps' permission to appear on boot.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Apply profile on device boot",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = overlaySettings.applyOnBootEnabled,
-                                onCheckedChange = onSetApplyOnBootEnabled
-                            )
-                        }
-
-                        if (overlaySettings.applyOnBootEnabled) {
-                            if (state.backendType == BackendType.MOCK) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Note: Switch Backend Mode to Root (libsu) on the Dashboard for boot profile writes to apply to hardware.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.tertiary
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Select Boot Profile",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            val resolvedBootId = overlaySettings.bootProfileId
-                                ?: state.profiles.find { it.isStock }?.id
-                                ?: state.profiles.firstOrNull()?.id
-
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                state.profiles.forEach { profile ->
-                                    val isSelected = profile.id == resolvedBootId
-                                    val defaultPrimary = MaterialTheme.colorScheme.primary
-                                    val accent = remember(profile.accentColorHex, defaultPrimary) {
-                                        runCatching { Color(profile.accentColorHex.toColorInt()) }
-                                            .getOrDefault(defaultPrimary)
-                                    }
-
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .border(
-                                                width = if (isSelected) 1.5.dp else 1.dp,
-                                                color = if (isSelected) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                                shape = RoundedCornerShape(14.dp)
-                                            )
-                                            .clickable { onSetBootProfileId(profile.id) },
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.background.copy(alpha = 0.6f)
-                                        },
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(accent)
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = profile.name,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    text = profile.description,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            if (isSelected) {
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Icon(
-                                                    imageVector = Icons.Rounded.CheckCircle,
-                                                    contentDescription = "Selected boot profile",
-                                                    tint = accent,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7. GitHub APK Updates Card
-            item {
-                val updateState = state.updateState
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        SectionHeader(
-                            icon = Icons.Rounded.SystemUpdate,
-                            title = "App Updates (GitHub)",
-                            subtitle = "Installed v${updateState.currentVersionName} • ${GitHubUpdateChecker.REPO_SLUG}"
-                        )
-                        if (!updateState.statusMessage.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = updateState.statusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = onCheckForUpdates,
-                                enabled = !updateState.isChecking && !updateState.isDownloading,
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            ) {
-                                Text(
-                                    text = if (updateState.isChecking) "Checking..." else "Check for Updates",
-                                    maxLines = 1
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val intent = Intent(
-                                        Intent.ACTION_VIEW,
-                                        GitHubUpdateChecker.RELEASES_PAGE_URL.toUri()
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(intent)
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Releases Page", maxLines = 1)
                             }
                         }
                     }
@@ -1178,88 +910,6 @@ private fun SectionHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-    }
-}
-
-@Composable
-private fun PermissionRow(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    granted: Boolean,
-    requiredBadge: String,
-    onGrantClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.Top
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (granted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (granted) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ) {
-                        Text(
-                            text = if (granted) "Granted" else requiredBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (granted) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        if (granted) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = "Granted",
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(22.dp)
-            )
-        } else {
-            OutlinedButton(
-                onClick = onGrantClick,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Grant", style = MaterialTheme.typography.labelMedium)
-            }
         }
     }
 }
@@ -1402,6 +1052,7 @@ fun OverlaySettingsScreenPreview() {
                 )
             ),
             onBack = {},
+            onOpenSettings = {},
             onRefreshPermissions = {},
             onSetOverlayEnabled = {},
             onSetBubbleSizeDp = {},
@@ -1412,15 +1063,11 @@ fun OverlaySettingsScreenPreview() {
             onSetHudOpacity = {},
             onSetHudTouchThrough = {},
             onSetHudLayoutMode = {},
-            onSetApplyOnBootEnabled = {},
-            onSetBootProfileId = {},
-            onSetAutoStartOverlayOnBoot = {},
             onSetTapActionMode = {},
             onToggleCycleProfileId = {},
             onSetOnlyShowInManagedApps = {},
             onToggleManagedAppPackage = {},
             onLoadInstalledApps = {},
-            onCheckForUpdates = {},
             onShowMessage = {}
         )
     }

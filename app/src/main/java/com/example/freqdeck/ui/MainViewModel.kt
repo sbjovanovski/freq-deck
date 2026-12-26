@@ -39,7 +39,7 @@ enum class BackendType {
 }
 
 data class AppUpdateUiState(
-    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val currentGitTag: String = BuildConfig.APP_GIT_TAG,
     val isChecking: Boolean = false,
     val statusMessage: String? = null,
     val availableUpdate: UpdateInfo? = null,
@@ -280,11 +280,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(toastMessage = "Floating switcher enabled") }
         } else {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
-            if (!controller.overlaySettings.value.hudEnabled) {
+            val s = controller.overlaySettings.value
+            if (!s.hudEnabled && !s.perAppAutoSwitchEnabled) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Floating switcher stopped") }
         }
+    }
+
+    fun setPerAppAutoSwitchEnabled(enabled: Boolean) {
+        refreshPermissionStatus()
+        controller.overlaySettingsRepository.setPerAppAutoSwitchEnabled(enabled)
+        if (enabled) {
+            if (!OverlayPermissionHelper.hasUsageStatsPermission(appContext)) {
+                _uiState.update {
+                    it.copy(toastMessage = "Grant Usage Access permission for Per-App Auto-Profiles")
+                }
+            } else {
+                FloatingOverlayService.start(appContext)
+                _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching enabled") }
+            }
+        } else {
+            val s = controller.overlaySettings.value
+            if (!s.overlayEnabled && !s.hudEnabled) {
+                FloatingOverlayService.stop(appContext)
+            }
+            _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching disabled") }
+        }
+    }
+
+    fun setAppProfileRule(packageName: String, profileId: String?) {
+        controller.overlaySettingsRepository.setAppProfileRule(packageName, profileId)
+    }
+
+    fun setPerAppDefaultProfileId(profileId: String?) {
+        controller.overlaySettingsRepository.setPerAppDefaultProfileId(profileId)
     }
 
     fun setHudEnabled(enabled: Boolean) {
@@ -342,7 +372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            when (val result = GitHubUpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)) {
+            when (val result = GitHubUpdateChecker.checkForUpdates(BuildConfig.APP_GIT_TAG)) {
                 is UpdateCheckResult.UpdateAvailable -> {
                     _uiState.update {
                         it.copy(

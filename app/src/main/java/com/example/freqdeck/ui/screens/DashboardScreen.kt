@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
@@ -81,6 +82,7 @@ fun DashboardScreen(
     onApplyStock: () -> Unit,
     onOpenProfileManager: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenBenchmark: () -> Unit,
     onOpenLogSheet: () -> Unit,
     onRefreshTopology: () -> Unit
@@ -156,6 +158,13 @@ fun DashboardScreen(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -969,6 +978,7 @@ fun DashboardScreenPreview() {
             onApplyStock = {},
             onOpenProfileManager = {},
             onOpenOverlaySettings = {},
+            onOpenSettings = {},
             onOpenBenchmark = {},
             onOpenLogSheet = {},
             onRefreshTopology = {}

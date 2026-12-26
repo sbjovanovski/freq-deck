@@ -107,10 +107,10 @@ echo "[1/5] Updated app/build.gradle.kts -> versionCode=${NEXT_CODE}, versionNam
 # 2. Run unit tests & build APK
 echo "[2/5] Running unit tests and building ${BUILD_TYPE} APK..."
 if [[ "$BUILD_TYPE" == "release" ]]; then
-  ./gradlew :app:testDebugUnitTest :app:assembleRelease
+  ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappGitTag="${TAG}"
   SRC_APK="$ROOT_DIR/app/build/outputs/freqdeck/release/FreqDeck.apk"
 else
-  ./gradlew :app:testDebugUnitTest :app:assembleDebug
+  ./gradlew :app:testDebugUnitTest :app:assembleDebug -PappGitTag="${TAG}"
   SRC_APK="$ROOT_DIR/app/build/outputs/freqdeck/debug/FreqDeck.apk"
 fi
 

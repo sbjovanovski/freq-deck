@@ -247,7 +247,8 @@ class FreqDeckController private constructor(context: Context) {
             FloatingOverlayService.start(appContext)
         } else {
             overlaySettingsRepository.setHudEnabled(false)
-            if (!overlaySettingsRepository.settings.value.overlayEnabled) {
+            val s = overlaySettingsRepository.settings.value
+            if (!s.overlayEnabled && !s.perAppAutoSwitchEnabled) {
                 FloatingOverlayService.stop(appContext)
             }
         }
@@ -286,6 +287,14 @@ class FreqDeckController private constructor(context: Context) {
         }
         if (currentSettings.bootProfileId == id) {
             overlaySettingsRepository.setBootProfileId(null)
+        }
+        if (currentSettings.perAppDefaultProfileId == id) {
+            overlaySettingsRepository.setPerAppDefaultProfileId(null)
+        }
+        if (currentSettings.perAppProfileRules.values.any { it == id }) {
+            overlaySettingsRepository.updateSettings { s ->
+                s.copy(perAppProfileRules = s.perAppProfileRules.filterValues { it != id })
+            }
         }
         ClockForgeTileService.requestTileUpdate(appContext)
     }

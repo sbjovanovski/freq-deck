@@ -42,12 +42,14 @@ import com.example.freqdeck.ui.screens.CommandLogSheet
 import com.example.freqdeck.ui.screens.DashboardScreen
 import com.example.freqdeck.ui.screens.OverlaySettingsScreen
 import com.example.freqdeck.ui.screens.ProfileManagerScreen
+import com.example.freqdeck.ui.screens.SettingsScreen
 import com.example.freqdeck.ui.theme.FreqDeckTheme
 
 enum class AppScreen {
     DASHBOARD,
     PROFILE_MANAGER,
     OVERLAY_SETTINGS,
+    SETTINGS,
     BENCHMARK
 }
 
@@ -95,6 +97,9 @@ class MainActivity : ComponentActivity() {
                     onSetHudOpacity = viewModel::setHudOpacity,
                     onSetHudTouchThrough = viewModel::setHudTouchThrough,
                     onSetHudLayoutMode = viewModel::setHudLayoutMode,
+                    onSetPerAppAutoSwitchEnabled = viewModel::setPerAppAutoSwitchEnabled,
+                    onSetAppProfileRule = viewModel::setAppProfileRule,
+                    onSetPerAppDefaultProfileId = viewModel::setPerAppDefaultProfileId,
                     onSetApplyOnBootEnabled = viewModel::setApplyOnBootEnabled,
                     onSetBootProfileId = viewModel::setBootProfileId,
                     onSetAutoStartOverlayOnBoot = viewModel::setAutoStartOverlayOnBoot,
@@ -139,6 +144,9 @@ fun MainAppContent(
     onSetHudOpacity: (Float) -> Unit,
     onSetHudTouchThrough: (Boolean) -> Unit,
     onSetHudLayoutMode: (HudLayoutMode) -> Unit,
+    onSetPerAppAutoSwitchEnabled: (Boolean) -> Unit,
+    onSetAppProfileRule: (String, String?) -> Unit,
+    onSetPerAppDefaultProfileId: (String?) -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
     onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
@@ -182,6 +190,10 @@ fun MainAppContent(
                             onRefreshPermissions()
                             currentScreen = AppScreen.OVERLAY_SETTINGS
                         },
+                        onOpenSettings = {
+                            onRefreshPermissions()
+                            currentScreen = AppScreen.SETTINGS
+                        },
                         onOpenBenchmark = { currentScreen = AppScreen.BENCHMARK },
                         onOpenLogSheet = { showLogSheet = true },
                         onRefreshTopology = onRefreshTopology
@@ -210,6 +222,10 @@ fun MainAppContent(
                     OverlaySettingsScreen(
                         state = uiState,
                         onBack = { currentScreen = AppScreen.DASHBOARD },
+                        onOpenSettings = {
+                            onRefreshPermissions()
+                            currentScreen = AppScreen.SETTINGS
+                        },
                         onRefreshPermissions = onRefreshPermissions,
                         onSetOverlayEnabled = onSetOverlayEnabled,
                         onSetBubbleSizeDp = onSetBubbleSizeDp,
@@ -220,14 +236,26 @@ fun MainAppContent(
                         onSetHudOpacity = onSetHudOpacity,
                         onSetHudTouchThrough = onSetHudTouchThrough,
                         onSetHudLayoutMode = onSetHudLayoutMode,
-                        onSetApplyOnBootEnabled = onSetApplyOnBootEnabled,
-                        onSetBootProfileId = onSetBootProfileId,
-                        onSetAutoStartOverlayOnBoot = onSetAutoStartOverlayOnBoot,
                         onSetTapActionMode = onSetTapActionMode,
                         onToggleCycleProfileId = onToggleCycleProfileId,
                         onSetOnlyShowInManagedApps = onSetOnlyShowInManagedApps,
                         onToggleManagedAppPackage = onToggleManagedAppPackage,
                         onLoadInstalledApps = onLoadInstalledApps,
+                        onShowMessage = onShowMessage
+                    )
+                }
+                AppScreen.SETTINGS -> {
+                    SettingsScreen(
+                        state = uiState,
+                        onBack = { currentScreen = AppScreen.DASHBOARD },
+                        onRefreshPermissions = onRefreshPermissions,
+                        onSetPerAppAutoSwitchEnabled = onSetPerAppAutoSwitchEnabled,
+                        onSetAppProfileRule = onSetAppProfileRule,
+                        onSetPerAppDefaultProfileId = onSetPerAppDefaultProfileId,
+                        onLoadInstalledApps = onLoadInstalledApps,
+                        onSetApplyOnBootEnabled = onSetApplyOnBootEnabled,
+                        onSetBootProfileId = onSetBootProfileId,
+                        onSetAutoStartOverlayOnBoot = onSetAutoStartOverlayOnBoot,
                         onCheckForUpdates = onCheckForUpdates,
                         onShowMessage = onShowMessage
                     )
@@ -338,6 +366,9 @@ fun MainAppContentPreview() {
             onSetHudOpacity = {},
             onSetHudTouchThrough = {},
             onSetHudLayoutMode = {},
+            onSetPerAppAutoSwitchEnabled = {},
+            onSetAppProfileRule = { _, _ -> },
+            onSetPerAppDefaultProfileId = {},
             onSetApplyOnBootEnabled = {},
             onSetBootProfileId = {},
             onSetAutoStartOverlayOnBoot = {},

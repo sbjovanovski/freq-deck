@@ -38,7 +38,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
             try {
                 val controller = FreqDeckController.getInstance(appContext)
                 val settings = controller.overlaySettingsRepository.loadSettings()
-                if (!settings.applyOnBootEnabled && !settings.autoStartOverlayOnBoot) {
+                if (!settings.applyOnBootEnabled &&
+                    !settings.autoStartOverlayOnBoot &&
+                    !settings.perAppAutoSwitchEnabled
+                ) {
                     return@launch
                 }
 
@@ -87,17 +90,18 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     }
                 }
 
+                var overlayServiceStarted = false
                 if (settings.autoStartOverlayOnBoot) {
                     if (OverlayPermissionHelper.canDrawOverlays(appContext)) {
                         controller.overlaySettingsRepository.setOverlayEnabled(true)
-                        val started = runCatching {
+                        overlayServiceStarted = runCatching {
                             withContext(Dispatchers.Main) {
                                 FloatingOverlayService.start(appContext)
                             }
                             true
                         }.getOrDefault(false)
 
-                        if (!started) {
+                        if (!overlayServiceStarted) {
                             postBootNotification(
                                 context = appContext,
                                 title = "Floating Switcher Blocked on Boot",
@@ -118,6 +122,17 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             title = "Overlay Permission Needed",
                             body = "Grant 'Display over other apps' so FreqDeck can show the floating button on boot."
                         )
+                    }
+                }
+
+                if (!overlayServiceStarted &&
+                    settings.perAppAutoSwitchEnabled &&
+                    OverlayPermissionHelper.hasUsageStatsPermission(appContext)
+                ) {
+                    runCatching {
+                        withContext(Dispatchers.Main) {
+                            FloatingOverlayService.start(appContext)
+                        }
                     }
                 }
 

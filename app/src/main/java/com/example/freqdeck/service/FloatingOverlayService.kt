@@ -104,12 +104,15 @@ class FloatingOverlayService : Service() {
 
     private var stateObserverJob: Job? = null
     private var foregroundFilterJob: Job? = null
+    private var perAppWatcherJob: Job? = null
     private var hudPollingJob: Job? = null
 
     private var currentSettings: OverlaySettings = OverlaySettings()
     private var currentActiveProfile: Profile? = null
     private var currentLiveState: LiveHardwareState? = null
     private var isManagedAppVisible: Boolean = true
+    private var lastObservedPerAppPackage: String? = null
+    private var wasInMappedApp: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -124,6 +127,7 @@ class FloatingOverlayService : Service() {
             ACTION_STOP -> {
                 controller.overlaySettingsRepository.setOverlayEnabled(false)
                 controller.overlaySettingsRepository.setHudEnabled(false)
+                controller.overlaySettingsRepository.setPerAppAutoSwitchEnabled(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -133,20 +137,27 @@ class FloatingOverlayService : Service() {
             }
         }
 
-        if (!OverlayPermissionHelper.canDrawOverlays(this)) {
+        val settings = controller.overlaySettings.value
+        val needsOverlayWindow = settings.overlayEnabled || settings.hudEnabled
+        if (needsOverlayWindow && !OverlayPermissionHelper.canDrawOverlays(this)) {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
             controller.overlaySettingsRepository.setHudEnabled(false)
-            Toast.makeText(
-                applicationContext,
-                "Overlay permission required for floating switcher / HUD",
-                Toast.LENGTH_SHORT
-            ).show()
-            stopSelf()
-            return START_NOT_STICKY
+            if (!settings.perAppAutoSwitchEnabled) {
+                Toast.makeText(
+                    applicationContext,
+                    "Overlay permission required for floating switcher / HUD",
+                    Toast.LENGTH_SHORT
+                ).show()
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
 
-        val settings = controller.overlaySettings.value
-        if (!settings.overlayEnabled && !settings.hudEnabled) {
+        val refreshedSettings = controller.overlaySettings.value
+        if (!refreshedSettings.overlayEnabled &&
+            !refreshedSettings.hudEnabled &&
+            !refreshedSettings.perAppAutoSwitchEnabled
+        ) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -161,7 +172,7 @@ class FloatingOverlayService : Service() {
             }
         }
 
-        syncOverlaysForSettings(settings, controller.activeProfile.value, controller.liveState.value)
+        syncOverlaysForSettings(refreshedSettings, controller.activeProfile.value, controller.liveState.value)
         return START_STICKY
     }
 
@@ -207,6 +218,7 @@ class FloatingOverlayService : Service() {
         _isBubbleRunning.value = false
         _isHudRunning.value = false
         foregroundFilterJob?.cancel()
+        perAppWatcherJob?.cancel()
         hudPollingJob?.cancel()
         snapAnimator?.cancel()
         detachBubble()
@@ -271,6 +283,7 @@ class FloatingOverlayService : Service() {
         val activeFeatures = buildList {
             if (settings.overlayEnabled) add("Bubble")
             if (settings.hudEnabled) add("HUD")
+            if (settings.perAppAutoSwitchEnabled) add("Auto-Profile")
         }.joinToString(" + ").ifEmpty { "Overlay" }
 
         val profileLabel = activeProfile?.name ?: "No active profile"
@@ -311,7 +324,7 @@ class FloatingOverlayService : Service() {
             ) { settings, activeProfile, liveState ->
                 Triple(settings, activeProfile, liveState)
             }.collect { (settings, activeProfile, liveState) ->
-                if (!settings.overlayEnabled && !settings.hudEnabled) {
+                if (!settings.overlayEnabled && !settings.hudEnabled && !settings.perAppAutoSwitchEnabled) {
                     stopSelf()
                     return@collect
                 }
@@ -330,6 +343,10 @@ class FloatingOverlayService : Service() {
         val filterChanged =
             settings.onlyShowInManagedApps != prevSettings.onlyShowInManagedApps ||
                 settings.managedAppPackages != prevSettings.managedAppPackages
+        val perAppChanged =
+            settings.perAppAutoSwitchEnabled != prevSettings.perAppAutoSwitchEnabled ||
+                settings.perAppProfileRules != prevSettings.perAppProfileRules ||
+                settings.perAppDefaultProfileId != prevSettings.perAppDefaultProfileId
         val touchThroughChanged = settings.hudTouchThrough != prevSettings.hudTouchThrough
 
         currentSettings = settings
@@ -375,6 +392,57 @@ class FloatingOverlayService : Service() {
             syncForegroundFilterLoop(settings)
         } else {
             applyManagedVisibility()
+        }
+
+        if (perAppChanged || (settings.perAppAutoSwitchEnabled && perAppWatcherJob == null)) {
+            syncPerAppWatcherLoop(settings)
+        }
+    }
+
+    private fun syncPerAppWatcherLoop(settings: OverlaySettings) {
+        perAppWatcherJob?.cancel()
+        perAppWatcherJob = null
+
+        if (!settings.perAppAutoSwitchEnabled || !OverlayPermissionHelper.hasUsageStatsPermission(this)) {
+            lastObservedPerAppPackage = null
+            wasInMappedApp = false
+            return
+        }
+
+        val perAppMonitor = ForegroundAppMonitor(applicationContext)
+        perAppWatcherJob = serviceScope.launch {
+            while (isActive && currentSettings.perAppAutoSwitchEnabled) {
+                val fgPkg = perAppMonitor.getCurrentForegroundPackage()
+                if (fgPkg != null &&
+                    fgPkg != packageName &&
+                    fgPkg != "com.android.systemui" &&
+                    fgPkg != lastObservedPerAppPackage
+                ) {
+                    lastObservedPerAppPackage = fgPkg
+                    val rules = currentSettings.perAppProfileRules
+                    val mappedProfileId = rules[fgPkg]
+
+                    if (mappedProfileId != null) {
+                        wasInMappedApp = true
+                        if (controller.activeProfile.value?.id != mappedProfileId) {
+                            val target = controller.profiles.value.find { it.id == mappedProfileId }
+                            if (target != null) {
+                                runCatching { controller.applyProfile(target) }
+                            }
+                        }
+                    } else if (wasInMappedApp) {
+                        wasInMappedApp = false
+                        val defaultId = currentSettings.perAppDefaultProfileId
+                        val fallback = defaultId?.let { id ->
+                            controller.profiles.value.find { it.id == id }
+                        } ?: controller.profiles.value.find { it.isStock }
+                        if (fallback != null && controller.activeProfile.value?.id != fallback.id) {
+                            runCatching { controller.applyProfile(fallback) }
+                        }
+                    }
+                }
+                delay(FOREGROUND_POLL_INTERVAL_MS)
+            }
         }
     }
 
