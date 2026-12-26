@@ -12,6 +12,7 @@ import com.example.freqdeck.MainActivity
 import com.example.freqdeck.R
 import com.example.freqdeck.data.FreqDeckController
 import com.example.freqdeck.service.ClockForgeTileService
+import com.example.freqdeck.service.FloatingOverlayService
 import com.example.freqdeck.util.OverlayPermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,9 +22,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Applies the user's configured startup profile automatically when the device boots,
- * displaying both a Toast message and a dismissible status notification so execution
- * is clearly confirmed.
+ * Runs on device boot to:
+ * 1. Apply the user's configured startup profile (if enabled), with Toast + Notification feedback.
+ * 2. Launch the Floating Profile Switcher overlay button automatically (if enabled & permitted).
  */
 class BootCompletedReceiver : BroadcastReceiver() {
 
@@ -37,7 +38,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             try {
                 val controller = FreqDeckController.getInstance(appContext)
                 val settings = controller.overlaySettingsRepository.loadSettings()
-                if (!settings.applyOnBootEnabled) {
+                if (!settings.applyOnBootEnabled && !settings.autoStartOverlayOnBoot) {
                     return@launch
                 }
 
@@ -45,52 +46,90 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 delay(3000L)
 
                 controller.ensureInitialized()
-                val profiles = controller.profileRepository.profiles.value
-                val targetProfile = settings.bootProfileId?.let { bootId ->
-                    profiles.find { it.id == bootId }
-                } ?: profiles.find { it.isStock } ?: profiles.firstOrNull()
 
-                if (targetProfile != null) {
-                    var result = controller.applyProfile(targetProfile)
-                    // Retry once after a short delay if OEM boot daemon briefly overrode a node
-                    if (!result.success && result.actualCpuMaxFreqsKhz.isNotEmpty()) {
-                        delay(2000L)
-                        result = controller.applyProfile(targetProfile)
-                    }
+                if (settings.applyOnBootEnabled) {
+                    val profiles = controller.profileRepository.profiles.value
+                    val targetProfile = settings.bootProfileId?.let { bootId ->
+                        profiles.find { it.id == bootId }
+                    } ?: profiles.find { it.isStock } ?: profiles.firstOrNull()
 
-                    val detailText = if (result.warnings.isNotEmpty()) {
-                        "${result.message}\n${result.warnings.joinToString("\n")}"
-                    } else {
-                        result.message
-                    }
-                    val toastSummary = if (result.success) {
-                        "FreqDeck: Applied '${targetProfile.name}' on boot"
-                    } else {
-                        "FreqDeck boot (${targetProfile.name}): ${result.warnings.firstOrNull() ?: result.message}"
-                    }
+                    if (targetProfile != null) {
+                        var result = controller.applyProfile(targetProfile)
+                        // Retry once after a short delay if OEM boot daemon briefly overrode a node
+                        if (!result.success && result.actualCpuMaxFreqsKhz.isNotEmpty()) {
+                            delay(2000L)
+                            result = controller.applyProfile(targetProfile)
+                        }
 
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, toastSummary, Toast.LENGTH_LONG).show()
-                    }
-                    postBootNotification(
-                        context = appContext,
-                        title = if (result.success) {
-                            "Startup Profile Applied: ${targetProfile.name}"
+                        val detailText = if (result.warnings.isNotEmpty()) {
+                            "${result.message}\n${result.warnings.joinToString("\n")}"
                         } else {
-                            "Startup Profile Warning: ${targetProfile.name}"
-                        },
-                        body = detailText
-                    )
+                            result.message
+                        }
+                        val toastSummary = if (result.success) {
+                            "FreqDeck: Applied '${targetProfile.name}' on boot"
+                        } else {
+                            "FreqDeck boot (${targetProfile.name}): ${result.warnings.firstOrNull() ?: result.message}"
+                        }
+
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, toastSummary, Toast.LENGTH_LONG).show()
+                        }
+                        postBootNotification(
+                            context = appContext,
+                            title = if (result.success) {
+                                "Startup Profile Applied: ${targetProfile.name}"
+                            } else {
+                                "Startup Profile Warning: ${targetProfile.name}"
+                            },
+                            body = detailText
+                        )
+                    }
                 }
+
+                if (settings.autoStartOverlayOnBoot) {
+                    if (OverlayPermissionHelper.canDrawOverlays(appContext)) {
+                        controller.overlaySettingsRepository.setOverlayEnabled(true)
+                        val started = runCatching {
+                            withContext(Dispatchers.Main) {
+                                FloatingOverlayService.start(appContext)
+                            }
+                            true
+                        }.getOrDefault(false)
+
+                        if (!started) {
+                            postBootNotification(
+                                context = appContext,
+                                title = "Floating Switcher Blocked on Boot",
+                                body = "System prevented background overlay start. Tap to open FreqDeck."
+                            )
+                        } else if (!settings.applyOnBootEnabled) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    appContext,
+                                    "FreqDeck: Floating switcher started",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    } else {
+                        postBootNotification(
+                            context = appContext,
+                            title = "Overlay Permission Needed",
+                            body = "Grant 'Display over other apps' so FreqDeck can show the floating button on boot."
+                        )
+                    }
+                }
+
                 ClockForgeTileService.requestTileUpdate(appContext)
             } catch (e: Exception) {
-                val errText = "FreqDeck boot apply failed: ${e.localizedMessage}"
+                val errText = "FreqDeck boot task failed: ${e.localizedMessage}"
                 withContext(Dispatchers.Main) {
                     Toast.makeText(appContext, errText, Toast.LENGTH_LONG).show()
                 }
                 postBootNotification(
                     context = appContext,
-                    title = "Startup Profile Failed",
+                    title = "Startup Task Failed",
                     body = errText
                 )
             } finally {
@@ -108,7 +147,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             "Startup Profile Status",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Confirms when FreqDeck applies your selected startup profile on boot"
+            description = "Confirms when FreqDeck applies your selected startup profile or overlay on boot"
         }
         manager.createNotificationChannel(channel)
 

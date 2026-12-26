@@ -114,4 +114,58 @@ class CommandLoggerAndFormatterTest {
         assertTrue(commands.any { it.contains("echo \"2\" > /sys/class/kgsl/kgsl-3d0/min_pwrlevel") })
         assertTrue(commands.any { it.contains("echo \"1\" > /sys/class/kgsl/kgsl-3d0/max_pwrlevel") })
     }
+
+    @Test
+    fun shellCommandFormatter_resolvePanelRefreshRate_andGenerateFpsCommands() {
+        val supported = listOf(30, 60, 90, 120, 144, 165)
+
+        // 30/60/90/120 -> exact native panel rates; null (Stock) -> 165Hz max
+        assertEquals(30, ShellCommandFormatter.resolvePanelRefreshRate(30, supported))
+        assertEquals(60, ShellCommandFormatter.resolvePanelRefreshRate(60, supported))
+        assertEquals(90, ShellCommandFormatter.resolvePanelRefreshRate(90, supported))
+        assertEquals(120, ShellCommandFormatter.resolvePanelRefreshRate(120, supported))
+        assertEquals(165, ShellCommandFormatter.resolvePanelRefreshRate(null, supported))
+
+        val topology = DeviceTopology(
+            cpuPolicies = emptyList(),
+            gpuTopology = GpuTopology(emptyList(), 0, 0),
+            socModel = "SM8850P",
+            supportedRefreshRates = supported
+        )
+
+        val ultraLow = Profile(
+            id = "preset_ultra_low",
+            name = "Ultra Low",
+            description = "30 FPS",
+            accentColorHex = "#4CAF50",
+            iconTag = "battery_saver",
+            cpuMaxFreqsKhz = emptyMap(),
+            fpsLimit = 30
+        )
+        val cmds30 = ShellCommandFormatter.generateCommandsForProfile(
+            profile = ultraLow,
+            topology = topology,
+            fpsOverridePackages = setOf("com.example.game")
+        )
+        assertTrue(cmds30.any { it.contains("settings put system peak_refresh_rate 30.0") })
+        assertTrue(cmds30.any { it.contains("cmd game set --fps 30 com.example.game") })
+
+        val stock = Profile(
+            id = "preset_stock",
+            name = "Stock",
+            description = "Max FPS",
+            accentColorHex = "#9C27B0",
+            iconTag = "restore",
+            cpuMaxFreqsKhz = emptyMap(),
+            fpsLimit = null,
+            isStock = true
+        )
+        val cmdsStock = ShellCommandFormatter.generateCommandsForProfile(
+            profile = stock,
+            topology = topology,
+            fpsOverridePackages = setOf("com.example.game")
+        )
+        assertTrue(cmdsStock.any { it.contains("settings put system peak_refresh_rate 165.0") })
+        assertTrue(cmdsStock.any { it.contains("cmd game set --fps 0 com.example.game") })
+    }
 }

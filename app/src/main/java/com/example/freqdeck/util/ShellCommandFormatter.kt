@@ -47,7 +47,32 @@ object ShellCommandFormatter {
         return sb.toString()
     }
 
-    fun generateCommandsForProfile(profile: Profile, topology: DeviceTopology): List<String> {
+    /**
+     * Resolves the optimal hardware display refresh rate (Hz) for a requested [targetFps]:
+     * - `null` (Stock) -> highest supported device refresh rate (e.g. 165 Hz).
+     * - Exact panel rate (e.g. 60, 90, 120) -> that exact rate.
+     * - Sub-panel rate (e.g. 45 FPS on [30, 60, 90, 120, 144, 165]) -> lowest integer multiple
+     *   (90 Hz, so SurfaceFlinger paces 45 FPS cleanly with even 2:1 cadence and zero judder),
+     *   falling back to the lowest supported rate >= targetFps, or nearest supported rate.
+     */
+    fun resolvePanelRefreshRate(targetFps: Int?, supportedRefreshRates: List<Int>): Int? {
+        val sorted = supportedRefreshRates.filter { it > 0 }.distinct().sorted()
+        if (sorted.isEmpty()) return targetFps
+        if (targetFps == null || targetFps <= 0) return sorted.last()
+        if (targetFps in sorted) return targetFps
+
+        // Prefer smallest exact integer multiple for tear-free / judder-free frame pacing (e.g. 45 -> 90Hz)
+        val exactMultiple = sorted.firstOrNull { it > targetFps && it % targetFps == 0 }
+        if (exactMultiple != null) return exactMultiple
+
+        return sorted.firstOrNull { it >= targetFps } ?: sorted.last()
+    }
+
+    fun generateCommandsForProfile(
+        profile: Profile,
+        topology: DeviceTopology,
+        fpsOverridePackages: Set<String> = emptySet()
+    ): List<String> {
         val commands = mutableListOf<String>()
 
         val allCores = topology.cpuPolicies.flatMap { it.cpus }.distinct().sorted()
@@ -138,6 +163,29 @@ object ShellCommandFormatter {
                 if (clampedCeilingPwrLevel >= 0) {
                     commands.add("[ -e $maxPwrNode ] && chmod 444 $maxPwrNode")
                 }
+            }
+        }
+
+        // Display Refresh Rate & GameManager FPS Cap
+        val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
+        val panelHz = resolvePanelRefreshRate(effectiveFpsCap, topology.supportedRefreshRates)
+        if (panelHz != null && panelHz > 0) {
+            val hzStr = "$panelHz.0"
+            commands.add("settings put system min_refresh_rate 0.0 2>/dev/null")
+            commands.add("settings put system peak_refresh_rate $hzStr 2>/dev/null")
+            // Lenovo ZUI / OEM refresh-rate mirror key (only update if present on device)
+            commands.add("[ -n \"\$(settings get system key_all_rates 2>/dev/null | grep -v null)\" ] && settings put system key_all_rates $hzStr 2>/dev/null")
+            if (effectiveFpsCap == null) {
+                commands.add("cmd display clear-user-preferred-display-mode 2>/dev/null")
+            }
+        }
+
+        // Apply or clear SurfaceFlinger/GameManager per-app FPS cap (essential for 45 FPS on 90Hz+ panels)
+        val targetGameFps = effectiveFpsCap ?: 0
+        for (pkg in fpsOverridePackages.sorted()) {
+            val safePkg = pkg.trim()
+            if (safePkg.isNotEmpty() && safePkg.matches(Regex("[a-zA-Z0-9._]+"))) {
+                commands.add("cmd game set --fps $targetGameFps $safePkg 2>/dev/null")
             }
         }
 

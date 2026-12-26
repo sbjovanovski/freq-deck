@@ -3,5 +3,6 @@ package com.example.freqdeck.data.model
 data class DeviceTopology(
     val cpuPolicies: List<CpuPolicy>,
     val gpuTopology: GpuTopology,
-    val socModel: String
+    val socModel: String = "Unknown SoC",
+    val supportedRefreshRates: List<Int> = emptyList()
 )

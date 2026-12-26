@@ -12,6 +12,7 @@ data class Profile(
     val cpuMaxFreqsKhz: Map<Int, Long>,
     val cpuMinFreqsKhz: Map<Int, Long> = emptyMap(),
     val gpuMaxFreqHz: Long? = null,
+    val fpsLimit: Int? = null,
     val lockSysfsNodes: Boolean = false,
     val isStock: Boolean = false,
     val normalizedRatios: Map<Int, Double> = emptyMap()

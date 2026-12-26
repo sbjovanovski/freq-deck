@@ -263,6 +263,17 @@ fun ProfileManagerScreen(
                                     color = MaterialTheme.colorScheme.secondary
                                 )
                             }
+                            val maxDeviceHz = topology?.supportedRefreshRates?.maxOrNull()
+                            val fpsLabel = if (profile.isStock || profile.fpsLimit == null) {
+                                if (maxDeviceHz != null) "Max ($maxDeviceHz Hz)" else "Max Supported"
+                            } else {
+                                "${profile.fpsLimit} FPS"
+                            }
+                            Text(
+                                text = "• FPS Limit: $fpsLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))

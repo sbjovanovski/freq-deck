@@ -485,6 +485,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         controller.overlaySettingsRepository.setBootProfileId(profileId)
     }
 
+    fun setAutoStartOverlayOnBoot(enabled: Boolean) {
+        refreshPermissionStatus()
+        if (enabled && !OverlayPermissionHelper.canDrawOverlays(appContext)) {
+            _uiState.update {
+                it.copy(toastMessage = "Grant 'Display over other apps' permission so the floating button can start on boot")
+            }
+        }
+        controller.overlaySettingsRepository.setAutoStartOverlayOnBoot(enabled)
+    }
+
     fun setTapActionMode(mode: OverlayTapAction) {
         controller.overlaySettingsRepository.setTapActionMode(mode)
     }

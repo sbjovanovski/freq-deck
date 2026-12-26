@@ -31,6 +31,13 @@ class RecommendedPresetGeneratorTest {
 
         assertTrue(stock!!.isStock)
 
+        // Verify per-profile FPS limits (30 / 60 / 90 / 120 / Max)
+        assertEquals(30, ultraLow!!.fpsLimit)
+        assertEquals(60, low!!.fpsLimit)
+        assertEquals(90, balanced!!.fpsLimit)
+        assertEquals(120, performance!!.fpsLimit)
+        assertEquals(null, stock.fpsLimit)
+
         // Verify normalizedRatios populated for cluster ranks
         for (preset in presets) {
             for (policy in topology.cpuPolicies) {

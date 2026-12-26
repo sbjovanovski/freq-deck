@@ -42,6 +42,7 @@ class OverlaySettingsRepositoryTest {
         assertTrue(settings.hapticFeedbackEnabled)
         assertFalse(settings.applyOnBootEnabled)
         assertNull(settings.bootProfileId)
+        assertFalse(settings.autoStartOverlayOnBoot)
         assertEquals(OverlayTapAction.DIALOG, settings.tapActionMode)
         assertTrue(settings.cycleProfileIds.isEmpty())
         assertFalse(settings.onlyShowInManagedApps)
@@ -57,6 +58,7 @@ class OverlaySettingsRepositoryTest {
         repository.setHapticFeedbackEnabled(false)
         repository.setApplyOnBootEnabled(true)
         repository.setBootProfileId("preset_balanced")
+        repository.setAutoStartOverlayOnBoot(true)
         repository.setHudEnabled(true)
         repository.setHudOpacity(0.10f) // Below min -> clamped
         repository.setHudTouchThrough(true)
@@ -75,6 +77,7 @@ class OverlaySettingsRepositoryTest {
         assertFalse(reloaded.hapticFeedbackEnabled)
         assertTrue(reloaded.applyOnBootEnabled)
         assertEquals("preset_balanced", reloaded.bootProfileId)
+        assertTrue(reloaded.autoStartOverlayOnBoot)
         assertTrue(reloaded.hudEnabled)
         assertEquals(OverlaySettings.MIN_HUD_OPACITY, reloaded.hudOpacity, 0.001f)
         assertTrue(reloaded.hudTouchThrough)
