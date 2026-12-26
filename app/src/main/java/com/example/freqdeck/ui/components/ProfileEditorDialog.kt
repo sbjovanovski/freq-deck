@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +27,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -100,6 +104,16 @@ fun ProfileEditorDialog(
         }
     }
     var gpuMaxFreqHz by remember { mutableStateOf(initialGpuMax) }
+    var fpsLimit by remember { mutableStateOf(profileToEdit?.fpsLimit) }
+
+    val fpsOptions = remember(topology.supportedRefreshRates) {
+        val rates = if (topology.supportedRefreshRates.isNotEmpty()) {
+            topology.supportedRefreshRates.distinct().sorted()
+        } else {
+            listOf(30, 60, 90, 120, 144, 165)
+        }
+        listOf<Int?>(null) + rates
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -325,8 +339,10 @@ fun ProfileEditorDialog(
                     }
                 }
 
-                val availableGpuFreqs = topology.gpuTopology.availableFreqsHz
-                if (availableGpuFreqs.isNotEmpty()) {
+                val availableGpuFreqsAsc = remember(topology.gpuTopology.availableFreqsHz) {
+                    topology.gpuTopology.availableFreqsHz.distinct().sorted()
+                }
+                if (availableGpuFreqsAsc.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = "GPU Max Frequency",
@@ -335,8 +351,10 @@ fun ProfileEditorDialog(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    val currentGpuHz = gpuMaxFreqHz ?: availableGpuFreqs.first()
-                    val gpuIndex = availableGpuFreqs.indexOf(currentGpuHz).coerceAtLeast(0)
+                    val currentGpuHz = gpuMaxFreqHz ?: availableGpuFreqsAsc.last()
+                    val gpuIndex = availableGpuFreqsAsc.indexOf(currentGpuHz)
+                        .takeIf { it >= 0 }
+                        ?: (availableGpuFreqsAsc.size - 1)
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -374,11 +392,11 @@ fun ProfileEditorDialog(
                             Slider(
                                 value = gpuIndex.toFloat(),
                                 onValueChange = { idx ->
-                                    val targetIdx = idx.toInt().coerceIn(0, availableGpuFreqs.size - 1)
-                                    gpuMaxFreqHz = availableGpuFreqs[targetIdx]
+                                    val targetIdx = idx.toInt().coerceIn(0, availableGpuFreqsAsc.size - 1)
+                                    gpuMaxFreqHz = availableGpuFreqsAsc[targetIdx]
                                 },
-                                valueRange = 0f..(availableGpuFreqs.size - 1).toFloat(),
-                                steps = (availableGpuFreqs.size - 2).coerceAtLeast(0),
+                                valueRange = 0f..(availableGpuFreqsAsc.size - 1).toFloat(),
+                                steps = (availableGpuFreqsAsc.size - 2).coerceAtLeast(0),
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.secondary,
                                     activeTrackColor = MaterialTheme.colorScheme.secondary
@@ -390,14 +408,61 @@ fun ProfileEditorDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = FreqFormatter.formatHz(availableGpuFreqs.last()),
+                                    text = FreqFormatter.formatHz(availableGpuFreqsAsc.first()),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = FreqFormatter.formatHz(availableGpuFreqs.first()),
+                                    text = FreqFormatter.formatHz(availableGpuFreqsAsc.last()),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Display FPS / Refresh Rate Limit",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        val maxHz = topology.supportedRefreshRates.maxOrNull()
+                        Text(
+                            text = if (fpsLimit == null) {
+                                if (maxHz != null) "Max supported by device ($maxHz Hz)" else "Max supported by device"
+                            } else {
+                                "Cap FPS & display refresh rate to $fpsLimit FPS"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(fpsOptions) { option ->
+                                val selected = fpsLimit == option
+                                val labelText = if (option == null) {
+                                    if (maxHz != null) "Max (${maxHz}Hz)" else "Max"
+                                } else {
+                                    "$option FPS"
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { fpsLimit = option },
+                                    label = { Text(labelText) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.tertiary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onTertiary
+                                    )
                                 )
                             }
                         }
@@ -425,6 +490,7 @@ fun ProfileEditorDialog(
                                 cpuMaxFreqsKhz = cpuMaxFreqs,
                                 cpuMinFreqsKhz = profileToEdit?.cpuMinFreqsKhz ?: emptyMap(),
                                 gpuMaxFreqHz = gpuMaxFreqHz,
+                                fpsLimit = if (profileToEdit?.isStock == true) null else fpsLimit,
                                 lockSysfsNodes = lockSysfsNodes,
                                 isStock = profileToEdit?.isStock ?: false
                             )

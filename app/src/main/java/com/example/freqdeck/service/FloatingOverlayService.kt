@@ -92,8 +92,10 @@ class FloatingOverlayService : Service() {
     private var hudContainer: LinearLayout? = null
     private var hudParams: WindowManager.LayoutParams? = null
     private var hudLayoutModeAttached: HudLayoutMode = HudLayoutMode.VERTICAL
+    private var lastHudMeasuredWidth: Int = 0
     private var hudProfileText: TextView? = null
-    private var hudFpsPowerText: TextView? = null
+    private var hudPowerText: TextView? = null
+    private var hudFpsText: TextView? = null
     private var hudBattSocText: TextView? = null
     private var hudCpuText: TextView? = null
     private var hudGpuText: TextView? = null
@@ -187,11 +189,15 @@ class FloatingOverlayService : Service() {
 
         hudParams?.let { params ->
             hudContainer?.let { hud ->
+                lastHudMeasuredWidth = 0
                 val estW = hud.width.takeIf { it > 0 } ?: dpToPx(HUD_MIN_WIDTH_DP)
                 val estH = hud.height.takeIf { it > 0 } ?: dpToPx(48)
                 params.x = params.x.coerceIn(0, (screenW - estW).coerceAtLeast(0))
                 params.y = params.y.coerceIn(0, (screenH - estH).coerceAtLeast(0))
                 runCatching { windowManager.updateViewLayout(hud, params) }
+                if (hudLayoutModeAttached == HudLayoutMode.HORIZONTAL) {
+                    applyHudAppearanceAndData(currentSettings, currentActiveProfile, currentLiveState, updateFlags = false)
+                }
             }
         }
     }
@@ -659,21 +665,28 @@ class FloatingOverlayService : Service() {
 
         val root = if (isHorizontal) {
             val singleLineTv = TextView(this).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
                 typeface = Typeface.MONOSPACE
                 setTextColor(MSI_VALUE_LIGHT)
                 setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 isSingleLine = true
+                ellipsize = null
             }
             hudHorizontalText = singleLineTv
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpToPx(9), dpToPx(4), dpToPx(9), dpToPx(4))
+                setPadding(dpToPx(8), dpToPx(4), dpToPx(8), dpToPx(4))
                 elevation = dpToPx(6).toFloat()
                 contentDescription = "FreqDeck live performance HUD bar"
-                addView(singleLineTv)
+                addView(
+                    singleLineTv,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
             }
         } else {
             val padH = dpToPx(10)
@@ -701,17 +714,17 @@ class FloatingOverlayService : Service() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
 
-            val fpsPowerTv = TextView(this).apply {
+            val powerTv = TextView(this).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 typeface = Typeface.MONOSPACE
-                setTextColor(MSI_FPS_VALUE)
+                setTextColor(MSI_PWR_VALUE)
                 setShadowLayer(2.5f, 1f, 1f, MSI_TEXT_SHADOW)
                 maxLines = 1
                 setPadding(dpToPx(8), 0, 0, 0)
             }
 
             headerRow.addView(profileTv)
-            headerRow.addView(fpsPowerTv)
+            headerRow.addView(powerTv)
             container.addView(headerRow)
 
             fun metricTextView(textColor: Int): TextView = TextView(this).apply {
@@ -723,18 +736,21 @@ class FloatingOverlayService : Service() {
                 setPadding(0, dpToPx(2), 0, 0)
             }
 
+            val fpsTv = metricTextView(MSI_FPS_VALUE)
             val battSocTv = metricTextView(MSI_PWR_VALUE)
             val cpuTv = metricTextView(MSI_CPU_VALUE)
             val gpuTv = metricTextView(MSI_GPU_VALUE)
             val ramTv = metricTextView(MSI_RAM_VALUE)
 
+            container.addView(fpsTv)
             container.addView(gpuTv)
             container.addView(cpuTv)
             container.addView(ramTv)
             container.addView(battSocTv)
 
             hudProfileText = profileTv
-            hudFpsPowerText = fpsPowerTv
+            hudPowerText = powerTv
+            hudFpsText = fpsTv
             hudBattSocText = battSocTv
             hudCpuText = cpuTv
             hudGpuText = gpuTv
@@ -768,8 +784,10 @@ class FloatingOverlayService : Service() {
         }
         hudContainer = null
         hudParams = null
+        lastHudMeasuredWidth = 0
         hudProfileText = null
-        hudFpsPowerText = null
+        hudPowerText = null
+        hudFpsText = null
         hudBattSocText = null
         hudCpuText = null
         hudGpuText = null
@@ -913,6 +931,22 @@ class FloatingOverlayService : Service() {
             "--"
         }
 
+        val ramCompactBar = if (live?.ramUsedMb != null && live.ramTotalMb != null && live.ramTotalMb > 0L) {
+            val usedGb = live.ramUsedMb / 1024.0
+            val totalGb = live.ramTotalMb / 1024.0
+            String.format(Locale.US, "%.1f/%.0fG", usedGb, totalGb)
+        } else {
+            "--"
+        }
+
+        val gpuCompactClock = live?.gpuCurFreqHz?.let { hz ->
+            if (hz >= 1_000_000_000L) {
+                String.format(Locale.US, "%.2fG", hz / 1_000_000_000.0)
+            } else {
+                "${hz / 1_000_000L}M"
+            }
+        } ?: "--"
+
         fun SpannableStringBuilder.appendStyled(text: String, color: Int, bold: Boolean = false) {
             val start = length
             append(text)
@@ -926,11 +960,12 @@ class FloatingOverlayService : Service() {
             val sb = SpannableStringBuilder()
             fun appendSep() = sb.appendStyled(" | ", HUD_SEP_COLOR)
 
-            sb.appendStyled(profileName.uppercase(Locale.US), accentColor, bold = true)
+            val shortProfile = profileName.substringBefore(" (").uppercase(Locale.US)
+            sb.appendStyled(shortProfile, accentColor, bold = true)
             appendSep()
             sb.appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
             sb.appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
-            sb.appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+            sb.appendStyled(frameMsStr, MSI_VALUE_LIGHT)
             if (powerValStr != null) {
                 appendSep()
                 sb.appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
@@ -938,7 +973,7 @@ class FloatingOverlayService : Service() {
             }
             appendSep()
             sb.appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
-            sb.appendStyled("$gpuTempStr $gpuPct $gpuCurStr", MSI_GPU_VALUE)
+            sb.appendStyled("$gpuTempStr $gpuPct $gpuCompactClock", MSI_GPU_VALUE)
             appendSep()
             sb.appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
             sb.appendStyled("$cpuTempStr $cpuPct", MSI_CPU_VALUE)
@@ -947,30 +982,54 @@ class FloatingOverlayService : Service() {
             sb.appendStyled(socTempStr, MSI_SOC_VALUE)
             appendSep()
             sb.appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
-            sb.appendStyled(ramValStr, MSI_RAM_VALUE)
+            sb.appendStyled(ramCompactBar, MSI_RAM_VALUE)
             appendSep()
             sb.appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
             sb.appendStyled("$battPctStr$battTempStr", MSI_PWR_VALUE)
 
             hudHorizontalText?.text = sb
+
+            // Measure full bar width so WindowManager expands to fit every metric cleanly
+            val (screenW, _) = getScreenDimensionsPx()
+            val maxAllowedW = (screenW - dpToPx(8)).coerceAtLeast(dpToPx(300))
+            container.measure(
+                View.MeasureSpec.makeMeasureSpec(maxAllowedW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val desiredW = container.measuredWidth.coerceAtMost(maxAllowedW)
+            val widthChanged = abs(desiredW - lastHudMeasuredWidth) > dpToPx(2)
+            if (widthChanged || updateFlags) {
+                lastHudMeasuredWidth = desiredW
+                params.width = desiredW
+                params.x = params.x.coerceIn(0, (screenW - desiredW).coerceAtLeast(0))
+                if (updateFlags) {
+                    params.flags = buildHudWindowFlags(settings.hudTouchThrough)
+                }
+                runCatching { windowManager.updateViewLayout(container, params) }
+            }
+            return
         } else {
             hudProfileText?.apply {
                 text = profileName.uppercase(Locale.US)
                 setTextColor(accentColor)
             }
 
-            // Header right: bold FPS + frametime ms + Power
-            val fpsHeader = SpannableStringBuilder().apply {
-                appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
-                appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
-                appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+            // Header right: Power / Charging readout
+            val powerHeader = SpannableStringBuilder().apply {
                 if (powerValStr != null) {
-                    appendStyled(" • ", HUD_SEP_COLOR)
                     appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
                     appendStyled(powerValStr, powerColor)
                 }
             }
-            hudFpsPowerText?.text = fpsHeader
+            hudPowerText?.text = powerHeader
+
+            // FPS + frametime ms directly under the profile name
+            val fpsLine = SpannableStringBuilder().apply {
+                appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
+                appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
+                appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+            }
+            hudFpsText?.text = fpsLine
 
             // GPU line (MSI Afterburner signature top metric in bold orange)
             val gpuLine = SpannableStringBuilder().apply {

@@ -13,6 +13,7 @@ object RecommendedPresetGenerator {
         val accentColorHex: String,
         val iconTag: String,
         val targetRatio: Double,
+        val fpsLimit: Int?,
         val isStock: Boolean
     )
 
@@ -20,49 +21,58 @@ object RecommendedPresetGenerator {
         PresetSpec(
             id = "preset_ultra_low",
             name = "Ultra Low",
-            description = "Maximum battery savings, ~35% cap across all clusters",
+            description = "Maximum battery savings, ~35% cap, 30 FPS limit",
             accentColorHex = "#4CAF50",
             iconTag = "battery_saver",
             targetRatio = 0.35,
+            fpsLimit = 30,
             isStock = false
         ),
         PresetSpec(
             id = "preset_low",
             name = "Low Power",
-            description = "Cool & efficient for light daily usage (~50% cap)",
+            description = "Cool & efficient for light daily usage (~50% cap, 60 FPS)",
             accentColorHex = "#8BC34A",
             iconTag = "eco",
             targetRatio = 0.50,
+            fpsLimit = 60,
             isStock = false
         ),
         PresetSpec(
             id = "preset_balanced",
             name = "Balanced",
-            description = "Optimal balance between performance and battery life (~65% cap)",
+            description = "Optimal balance between performance and battery (~65% cap, 90 FPS)",
             accentColorHex = "#00BCD4",
             iconTag = "balance",
             targetRatio = 0.65,
+            fpsLimit = 90,
             isStock = false
         ),
         PresetSpec(
             id = "preset_performance",
             name = "Performance",
-            description = "Sustained gaming & heavy workloads (~85% cap)",
+            description = "Sustained gaming & heavy workloads (~85% cap, 120 FPS)",
             accentColorHex = "#FF9800",
             iconTag = "speed",
             targetRatio = 0.85,
+            fpsLimit = 120,
             isStock = false
         ),
         PresetSpec(
             id = "preset_stock",
             name = "Stock (Default)",
-            description = "Restores factory 100% max frequencies",
+            description = "Restores factory 100% clocks & max supported display FPS",
             accentColorHex = "#9C27B0",
             iconTag = "restore",
             targetRatio = 1.0,
+            fpsLimit = null,
             isStock = true
         )
     )
+
+    fun defaultFpsLimitForPresetId(id: String): Int? {
+        return presetSpecs.find { it.id == id }?.fpsLimit
+    }
 
     fun generatePresets(topology: DeviceTopology): List<Profile> {
         return presetSpecs.map { spec ->
@@ -108,6 +118,7 @@ object RecommendedPresetGenerator {
                 cpuMaxFreqsKhz = cpuMaxFreqs,
                 cpuMinFreqsKhz = cpuMinFreqs,
                 gpuMaxFreqHz = gpuMaxFreqHz,
+                fpsLimit = spec.fpsLimit,
                 lockSysfsNodes = false,
                 isStock = spec.isStock,
                 normalizedRatios = ratiosMap

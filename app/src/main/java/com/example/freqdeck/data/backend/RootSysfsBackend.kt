@@ -41,6 +41,8 @@ class RootSysfsBackend : SysfsBackend {
     @Volatile
     private var cachedDrmFpsPath: String? = null
 
+    private val overriddenFpsPackages = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     /**
      * Obtains a [Shell] instance, discarding any previously cached non-root shell
      * so granting superuser access later in KernelSU / Magisk Manager takes effect
@@ -149,6 +151,7 @@ class RootSysfsBackend : SysfsBackend {
         discoverThermalAndFpsPaths(shell)
 
         val gpuTopology = discoverGpuTopology(shell)
+        val supportedRefreshRates = discoverSupportedRefreshRates(shell)
 
         val socModelRes = shell.execCapture(
             "getprop ro.soc.model 2>/dev/null || getprop ro.board.platform 2>/dev/null"
@@ -159,8 +162,49 @@ class RootSysfsBackend : SysfsBackend {
         DeviceTopology(
             cpuPolicies = policies,
             gpuTopology = gpuTopology,
-            socModel = socModel
+            socModel = socModel,
+            supportedRefreshRates = supportedRefreshRates
         )
+    }
+
+    private fun discoverSupportedRefreshRates(shell: Shell): List<Int> {
+        val res = shell.execCapture(
+            "dumpsys display 2>/dev/null | grep -m 1 'supportedRefreshRates'"
+        )
+        val line = res.out.firstOrNull() ?: return emptyList()
+        val match = Regex("""supportedRefreshRates\s*\[([^\]]+)]""").find(line) ?: return emptyList()
+        return match.groupValues[1]
+            .split(",")
+            .mapNotNull { it.trim().toFloatOrNull()?.let { f -> kotlin.math.round(f).toInt() } }
+            .filter { it in 24..360 }
+            .distinct()
+            .sorted()
+    }
+
+    /**
+     * Finds the currently visible non-FreqDeck / non-SystemUI app package (including the game
+     * visible behind the translucent ProfilePickerActivity) so `cmd game set --fps <limit>`
+     * takes effect immediately mid-game.
+     */
+    private fun detectActiveAppPackage(shell: Shell): String? {
+        val res = shell.execCapture(
+            "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|ResumedActivity|mResumedActivity|VisibleActivity' | head -n 8"
+        )
+        val pkgRegex = Regex("""([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/""")
+        val ignoredPrefixes = listOf(
+            "com.example.freqdeck",
+            "com.android.systemui",
+            "com.zui.launcher",
+            "com.android.launcher",
+            "com.google.android.apps.nexuslauncher"
+        )
+        for (line in res.out) {
+            val pkg = pkgRegex.find(line)?.groupValues?.getOrNull(1) ?: continue
+            if (ignoredPrefixes.none { pkg.startsWith(it) } && !pkg.contains("launcher", ignoreCase = true)) {
+                return pkg
+            }
+        }
+        return null
     }
 
     /**
@@ -229,7 +273,6 @@ class RootSysfsBackend : SysfsBackend {
         topology: DeviceTopology
     ): ApplyResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        val commands = ShellCommandFormatter.generateCommandsForProfile(profile, topology)
 
         var shell = acquireShell(forceRetryRoot = false)
         if (!shell.isRoot) {
@@ -237,6 +280,7 @@ class RootSysfsBackend : SysfsBackend {
         }
 
         if (!shell.isRoot) {
+            val commands = ShellCommandFormatter.generateCommandsForProfile(profile, topology)
             val duration = System.currentTimeMillis() - startTime
             val errMsg = "Root access not granted (non-root shell). Enable superuser access for FreqDeck in KernelSU / Magisk Manager, then tap Retry."
             CommandLogger.log(
@@ -257,6 +301,24 @@ class RootSysfsBackend : SysfsBackend {
                 actualGpuMaxFreqHz = null,
                 warnings = listOf(errMsg)
             )
+        }
+
+        // Collect target app/game packages for SurfaceFlinger/GameManager FPS override
+        val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
+        val activeGamePkg = detectActiveAppPackage(shell)
+        if (activeGamePkg != null && effectiveFpsCap != null) {
+            overriddenFpsPackages.add(activeGamePkg)
+        }
+        val targetFpsPackages = synchronized(overriddenFpsPackages) {
+            overriddenFpsPackages.toSet()
+        }
+        val commands = ShellCommandFormatter.generateCommandsForProfile(
+            profile = profile,
+            topology = topology,
+            fpsOverridePackages = targetFpsPackages
+        )
+        if (effectiveFpsCap == null) {
+            overriddenFpsPackages.clear()
         }
 
         val expectedCpuMax = mutableMapOf<Int, Long>()

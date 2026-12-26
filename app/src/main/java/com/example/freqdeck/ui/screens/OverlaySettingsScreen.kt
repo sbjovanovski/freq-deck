@@ -122,6 +122,7 @@ fun OverlaySettingsScreen(
     onSetHudLayoutMode: (HudLayoutMode) -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
+    onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
     onSetTapActionMode: (OverlayTapAction) -> Unit,
     onToggleCycleProfileId: (String) -> Unit,
     onSetOnlyShowInManagedApps: (Boolean) -> Unit,
@@ -930,10 +931,46 @@ fun OverlaySettingsScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         SectionHeader(
                             icon = Icons.Rounded.PowerSettingsNew,
-                            title = "Startup Profile (Apply on Boot)",
-                            subtitle = "Automatically apply a chosen profile when the device boots"
+                            title = "Startup & Boot Automation",
+                            subtitle = "Automatically apply a profile and/or show the floating button on boot"
                         )
                         Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Show floating switcher on boot",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Automatically displays the floating profile button after reboot",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = overlaySettings.autoStartOverlayOnBoot,
+                                onCheckedChange = onSetAutoStartOverlayOnBoot
+                            )
+                        }
+
+                        if (overlaySettings.autoStartOverlayOnBoot && !permissions.canDrawOverlays) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Requires 'Display Over Other Apps' permission to appear on boot.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1377,6 +1414,7 @@ fun OverlaySettingsScreenPreview() {
             onSetHudLayoutMode = {},
             onSetApplyOnBootEnabled = {},
             onSetBootProfileId = {},
+            onSetAutoStartOverlayOnBoot = {},
             onSetTapActionMode = {},
             onToggleCycleProfileId = {},
             onSetOnlyShowInManagedApps = {},

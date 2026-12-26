@@ -27,6 +27,7 @@ data class OverlaySettings(
     val managedAppPackages: Set<String> = emptySet(),
     val applyOnBootEnabled: Boolean = false,
     val bootProfileId: String? = null,
+    val autoStartOverlayOnBoot: Boolean = false,
     val hudEnabled: Boolean = false,
     val hudOpacity: Float = DEFAULT_HUD_OPACITY,
     val hudTouchThrough: Boolean = false,

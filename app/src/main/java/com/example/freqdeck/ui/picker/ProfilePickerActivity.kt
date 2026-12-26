@@ -514,6 +514,14 @@ private fun ProfilePickerRow(
         profile.gpuMaxFreqHz?.let { " • GPU ${FreqFormatter.formatHz(it)}" }.orEmpty()
     }
 
+    val fpsSummary = remember(profile.fpsLimit, profile.isStock) {
+        if (profile.isStock || profile.fpsLimit == null) {
+            " • Max FPS"
+        } else {
+            " • ${profile.fpsLimit} FPS"
+        }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -554,7 +562,7 @@ private fun ProfilePickerRow(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = cpuSummary + gpuSummary,
+                    text = cpuSummary + gpuSummary + fpsSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

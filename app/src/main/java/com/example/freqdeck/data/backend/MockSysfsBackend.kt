@@ -185,7 +185,8 @@ class MockSysfsBackend(
                         minPwrlevel = 0,
                         maxPwrlevel = 4,
                         numPwrlevels = 5
-                    )
+                    ),
+                    supportedRefreshRates = listOf(30, 60, 90, 120, 144, 165)
                 )
                 MockTopologyType.THREE_CLUSTER -> DeviceTopology(
                     socModel = "Snapdragon 8 Gen 2 (Mock 3-Cluster)",
@@ -223,7 +224,8 @@ class MockSysfsBackend(
                         minPwrlevel = 0,
                         maxPwrlevel = 5,
                         numPwrlevels = 6
-                    )
+                    ),
+                    supportedRefreshRates = listOf(30, 60, 90, 120, 144, 165)
                 )
             }
         }

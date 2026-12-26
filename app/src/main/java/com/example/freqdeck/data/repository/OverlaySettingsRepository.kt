@@ -92,6 +92,10 @@ class OverlaySettingsRepository(private val storageDir: File) {
         updateSettings { it.copy(bootProfileId = profileId) }
     }
 
+    fun setAutoStartOverlayOnBoot(enabled: Boolean) {
+        updateSettings { it.copy(autoStartOverlayOnBoot = enabled) }
+    }
+
     fun setHudEnabled(enabled: Boolean) {
         updateSettings { it.copy(hudEnabled = enabled) }
     }

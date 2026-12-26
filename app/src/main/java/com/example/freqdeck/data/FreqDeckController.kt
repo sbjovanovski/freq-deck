@@ -130,6 +130,25 @@ class FreqDeckController private constructor(context: Context) {
                     existingProfiles.all { it.cpuMaxFreqsKhz.isEmpty() && it.gpuMaxFreqHz == null }
                 if ((existingProfiles.isEmpty() || allProfilesEmpty) && topology.cpuPolicies.isNotEmpty()) {
                     profileRepository.initializeWithRecommendedPresets(topology)
+                } else {
+                    // One-time migration: backfill default FPS caps (30/60/90/120) onto existing saved built-in presets
+                    val builtInCapped = existingProfiles.filter {
+                        RecommendedPresetGenerator.defaultFpsLimitForPresetId(it.id) != null
+                    }
+                    if (builtInCapped.isNotEmpty() && builtInCapped.all { it.fpsLimit == null }) {
+                        builtInCapped.forEach { preset ->
+                            val defaultFps = RecommendedPresetGenerator.defaultFpsLimitForPresetId(preset.id)
+                            if (defaultFps != null) {
+                                profileRepository.saveProfile(preset.copy(fpsLimit = defaultFps))
+                            }
+                        }
+                    } else {
+                        // Migrate previous Ultra Low 45 FPS default to native 30 FPS if panel does not support 45 Hz
+                        val ultraLow = existingProfiles.find { it.id == "preset_ultra_low" }
+                        if (ultraLow != null && ultraLow.fpsLimit == 45 && 45 !in topology.supportedRefreshRates) {
+                            profileRepository.saveProfile(ultraLow.copy(fpsLimit = 30))
+                        }
+                    }
                 }
 
                 // Seed default cycle subset if unset so 1-tap cycling works out-of-the-box
