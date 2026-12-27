@@ -1,9 +1,64 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.devtools.ksp)
     alias(libs.plugins.jetbrains.kotlin.plugin.serialization)
 }
+
+fun computeVersionCodeFromTag(tag: String): Int {
+    val clean = tag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+    val parts = clean.split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
+val gitTagFromRepo = providers.exec {
+    workingDir = rootProject.projectDir
+    commandLine("git", "describe", "--tags", "--abbrev=0")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim() }.orNull
+    ?.takeIf { it.isNotBlank() && !it.contains("fatal", ignoreCase = true) }
+
+val resolvedGitTag = providers.gradleProperty("appGitTag").orNull?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { it.startsWith("v", ignoreCase = true) }
+    ?: gitTagFromRepo
+    ?: "v0.0.1"
+
+val derivedVersionName = resolvedGitTag.removePrefix("v").removePrefix("V").ifBlank { "0.0.1" }
+val derivedVersionCode = computeVersionCodeFromTag(resolvedGitTag)
+
+val keystoreProps = Properties().apply {
+    val content = providers.fileContents(
+        rootProject.layout.projectDirectory.file("keystore.properties")
+    ).asText.orNull
+    if (!content.isNullOrBlank()) {
+        load(content.reader())
+    }
+}
+
+val signingStoreFilePath = providers.environmentVariable("SIGNING_STORE_FILE").orNull?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val signingStorePassword = providers.environmentVariable("SIGNING_STORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val signingKeyAlias = providers.environmentVariable("SIGNING_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val signingKeyPassword = providers.environmentVariable("SIGNING_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+
+val signingStoreFile = signingStoreFilePath?.let { path ->
+    val file = File(path)
+    if (file.isAbsolute) file else rootProject.file(path)
+}?.takeIf { it.isFile }
+
+val hasPersistentSigning = signingStoreFile != null &&
+    !signingStorePassword.isNullOrBlank() &&
+    !signingKeyAlias.isNullOrBlank() &&
+    !signingKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.example.freqdeck"
@@ -15,28 +70,35 @@ android {
         applicationId = "com.example.freqdeck"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
-
-        val gitTagFromRepo = providers.exec {
-            workingDir = rootProject.projectDir
-            commandLine("git", "describe", "--tags", "--abbrev=0")
-            isIgnoreExitValue = true
-        }.standardOutput.asText.map { it.trim() }.orNull
-            ?.takeIf { it.isNotBlank() && !it.contains("fatal", ignoreCase = true) }
-
-        val resolvedGitTag = providers.gradleProperty("appGitTag").orNull?.takeIf { it.isNotBlank() }
-            ?: providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { it.startsWith("v", ignoreCase = true) }
-            ?: gitTagFromRepo
-            ?: "v$versionName"
+        versionCode = derivedVersionCode
+        versionName = derivedVersionName
 
         buildConfigField("String", "APP_GIT_TAG", "\"$resolvedGitTag\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("freqdeck") {
+                storeFile = signingStoreFile
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("freqdeck")
+            }
+        }
         release {
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("freqdeck")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

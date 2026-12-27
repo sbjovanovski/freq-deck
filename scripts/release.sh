@@ -6,7 +6,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/release.sh <version> [release-notes] [--dry-run] [--skip-push] [--build-type=debug|release]
 # Example:
-#   ./scripts/release.sh 1.1.0 "MSI Afterburner HUD + GitHub APK Updater"
+#   ./scripts/release.sh 0.1.4 "Default Lock Sysfs Nodes + Signed Releases"
 # ==============================================================================
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,7 +14,7 @@ cd "$ROOT_DIR"
 
 DRY_RUN=false
 SKIP_PUSH=false
-BUILD_TYPE="debug"
+BUILD_TYPE=""
 POSITIONAL=()
 
 for arg in "$@"; do
@@ -30,7 +30,7 @@ for arg in "$@"; do
       ;;
     -h|--help)
       echo "Usage: ./scripts/release.sh <version> [release-notes] [--dry-run] [--skip-push] [--build-type=debug|release]"
-      echo "Example: ./scripts/release.sh 1.1.0 \"Added MSI HUD & Updater\""
+      echo "Example: ./scripts/release.sh 0.1.4 \"Added persistent signing & auto versioning\""
       exit 0
       ;;
     *)
@@ -40,7 +40,7 @@ for arg in "$@"; do
 done
 
 if [[ ${#POSITIONAL[@]} -lt 1 ]]; then
-  echo "Error: Version argument is required (e.g. 1.1.0)." >&2
+  echo "Error: Version argument is required (e.g. 0.1.4)." >&2
   echo "Usage: ./scripts/release.sh <version> [release-notes] [--dry-run] [--skip-push] [--build-type=debug|release]" >&2
   exit 1
 fi
@@ -53,8 +53,17 @@ CUSTOM_NOTES="${POSITIONAL[1]:-}"
 NOTES="${CUSTOM_NOTES:-Release ${TAG}}"
 
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9._-]+)?$ ]]; then
-  echo "Error: Invalid semantic version '$RAW_VERSION'. Expected format like 1.1.0 or 1.2.0-beta1." >&2
+  echo "Error: Invalid semantic version '$RAW_VERSION'. Expected format like 0.1.4 or 1.2.0-beta1." >&2
   exit 1
+fi
+
+# Auto-select release build when persistent signing is configured locally
+if [[ -z "$BUILD_TYPE" ]]; then
+  if [[ -f "$ROOT_DIR/keystore.properties" || -n "${SIGNING_STORE_FILE:-}" ]]; then
+    BUILD_TYPE="release"
+  else
+    BUILD_TYPE="debug"
+  fi
 fi
 
 if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
@@ -62,16 +71,11 @@ if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
   exit 1
 fi
 
-GRADLE_FILE="$ROOT_DIR/app/build.gradle.kts"
-CURRENT_CODE=$(grep -E '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' "$GRADLE_FILE" | head -n 1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
-CURRENT_NAME=$(grep -E '^[[:space:]]*versionName[[:space:]]*=' "$GRADLE_FILE" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-
-if [[ -z "$CURRENT_CODE" ]]; then
-  echo "Error: Could not find versionCode in $GRADLE_FILE" >&2
-  exit 1
-fi
-
-NEXT_CODE=$((CURRENT_CODE + 1))
+# Compute derived Android versionCode (major*10000 + minor*100 + patch) matching app/build.gradle.kts
+CLEAN_VER="${VERSION%%-*}"
+IFS='.' read -r V_MAJOR V_MINOR V_PATCH <<< "$CLEAN_VER"
+DERIVED_CODE=$(( ${V_MAJOR:-0} * 10000 + ${V_MINOR:-0} * 100 + ${V_PATCH:-0} ))
+if [[ "$DERIVED_CODE" -lt 1 ]]; then DERIVED_CODE=1; fi
 
 if git rev-parse "$TAG" >/dev/null 2>&1; then
   echo "Error: Git tag '$TAG' already exists locally." >&2
@@ -86,8 +90,8 @@ fi
 echo "=================================================================="
 echo " FreqDeck Release Plan"
 echo "=================================================================="
-echo " Version:      ${CURRENT_NAME} (code ${CURRENT_CODE}) -> ${VERSION} (code ${NEXT_CODE})"
 echo " Git Tag:      ${TAG}"
+echo " Version Name: ${VERSION} (auto-derived versionCode=${DERIVED_CODE})"
 echo " Build Type:   ${BUILD_TYPE}"
 echo " Release Note: ${NOTES}"
 echo " Dry Run:      ${DRY_RUN}"
@@ -99,13 +103,8 @@ if [[ "$DRY_RUN" == "true" ]]; then
   exit 0
 fi
 
-# 1. Bump versionCode and versionName in app/build.gradle.kts (macOS & GNU sed compatible via perl)
-perl -0777 -i -pe "s/versionCode\s*=\s*\d+/versionCode = ${NEXT_CODE}/; s/versionName\s*=\s*\"[^\"]+\"/versionName = \"${VERSION}\"/" "$GRADLE_FILE"
-
-echo "[1/5] Updated app/build.gradle.kts -> versionCode=${NEXT_CODE}, versionName=\"${VERSION}\""
-
-# 2. Run unit tests & build APK
-echo "[2/5] Running unit tests and building ${BUILD_TYPE} APK..."
+# 1. Run unit tests & build APK with tag-derived versionName/versionCode/APP_GIT_TAG
+echo "[1/4] Running unit tests and building ${BUILD_TYPE} APK for ${TAG}..."
 if [[ "$BUILD_TYPE" == "release" ]]; then
   ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappGitTag="${TAG}"
   SRC_APK="$ROOT_DIR/app/build/outputs/freqdeck/release/FreqDeck.apk"
@@ -123,24 +122,20 @@ OUT_DIR="$ROOT_DIR/build/releases"
 mkdir -p "$OUT_DIR"
 OUT_APK="$OUT_DIR/FreqDeck.apk"
 cp "$SRC_APK" "$OUT_APK"
-echo "[3/5] Packaged APK -> $OUT_APK"
+echo "[2/4] Packaged APK -> $OUT_APK"
 
-# 3. Commit version bump & create annotated tag
-echo "[4/5] Committing version bump and creating tag ${TAG}..."
-git add "$GRADLE_FILE"
-if ! git diff --cached --quiet; then
-  git commit -m "Release ${TAG}"
-fi
+# 2. Create annotated tag
+echo "[3/4] Creating tag ${TAG}..."
 git tag -a "$TAG" -m "${NOTES}"
 
-# 4. Push commit + tag and publish GitHub Release
+# 3. Push tag and publish GitHub Release
 if [[ "$SKIP_PUSH" == "true" ]]; then
-  echo "[5/5] --skip-push set. Tag ${TAG} created locally; APK at $OUT_APK"
+  echo "[4/4] --skip-push set. Tag ${TAG} created locally; APK at $OUT_APK"
   exit 0
 fi
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-echo "[5/5] Pushing branch '${BRANCH}' and tag '${TAG}' to origin..."
+echo "[4/4] Pushing branch '${BRANCH}' and tag '${TAG}' to origin..."
 git push origin "$BRANCH"
 git push origin "$TAG"
 
@@ -159,7 +154,7 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   echo "[✓] GitHub Release published: https://github.com/sbjovanovski/freq-deck/releases/tag/${TAG}"
 else
   echo "[✓] Tag ${TAG} pushed to origin!"
-  echo "    GitHub Actions (.github/workflows/release.yml) will automatically build & attach FreqDeck.apk"
+  echo "    GitHub Actions (.github/workflows/release.yml) will automatically build & attach signed FreqDeck.apk"
   echo "    and list all PRs merged into main since the previous release."
   echo "    Monitor progress at: https://github.com/sbjovanovski/freq-deck/actions"
   echo "    Release page:        https://github.com/sbjovanovski/freq-deck/releases/tag/${TAG}"

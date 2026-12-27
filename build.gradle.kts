@@ -16,11 +16,11 @@ tasks.register<Exec>("createRelease") {
         val notes = project.findProperty("releaseNotes")?.toString()
         val dryRun = project.findProperty("dryRun")?.toString()?.toBoolean() == true
         val skipPush = project.findProperty("skipPush")?.toString()?.toBoolean() == true
-        val buildType = project.findProperty("buildType")?.toString()?.trim() ?: "debug"
+        val buildType = project.findProperty("buildType")?.toString()?.trim()
 
         val argsList = mutableListOf("bash", "${rootDir.absolutePath}/scripts/release.sh", version)
         if (!notes.isNullOrBlank()) argsList.add(notes)
-        argsList.add("--build-type=$buildType")
+        if (!buildType.isNullOrBlank()) argsList.add("--build-type=$buildType")
         if (dryRun) argsList.add("--dry-run")
         if (skipPush) argsList.add("--skip-push")
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag name (e.g. v1.1.0) to build & publish'
+        description: 'Existing tag name (e.g. v0.1.4) to build & publish'
         required: true
 
 permissions:
@@ -51,15 +51,40 @@ jobs:
             echo "notes=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run unit tests & assemble APK
+      - name: Decode persistent signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing signing secrets. Add SIGNING_KEYSTORE_BASE64, SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS, and SIGNING_KEY_PASSWORD in GitHub Repo Settings -> Secrets and variables -> Actions so release APKs are signed with a consistent key."
+            exit 1
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/freqdeck-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "store_file=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests & assemble signed release APK
+        env:
+          SIGNING_STORE_FILE: ${{ steps.signing.outputs.store_file }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug -PappGitTag="${{ steps.meta.outputs.tag }}"
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappGitTag="${{ steps.meta.outputs.tag }}"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/freqdeck-release.jks"
 
       - name: Prepare release APK
         run: |
           mkdir -p release-artifacts
-          cp app/build/outputs/freqdeck/debug/FreqDeck.apk "release-artifacts/FreqDeck.apk"
+          cp app/build/outputs/freqdeck/release/FreqDeck.apk "release-artifacts/FreqDeck.apk"
 
       - name: Publish GitHub Release (with all merged PRs)
         uses: softprops/action-gh-release@v2
