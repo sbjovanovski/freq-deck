@@ -82,7 +82,7 @@ fun ProfileEditorDialog(
     var name by remember { mutableStateOf(profileToEdit?.name ?: "Custom Profile") }
     var description by remember { mutableStateOf(profileToEdit?.description ?: "Custom user profile settings") }
     var accentColorHex by remember { mutableStateOf(profileToEdit?.accentColorHex ?: "#00E5FF") }
-    var lockSysfsNodes by remember { mutableStateOf(profileToEdit?.lockSysfsNodes ?: false) }
+    var lockSysfsNodes by remember { mutableStateOf(profileToEdit?.lockSysfsNodes ?: true) }
 
     val initialCpuMaxMap = remember(profileToEdit, topology) {
         val map = mutableMapOf<Int, Long>()

@@ -149,6 +149,16 @@ class FreqDeckController private constructor(context: Context) {
                             profileRepository.saveProfile(ultraLow.copy(fpsLimit = 30))
                         }
                     }
+
+                    // One-time migration: enable Lock Sysfs Nodes (chmod 444) by default on existing non-stock profiles
+                    if (!prefs.getBoolean(KEY_MIGRATED_DEFAULT_LOCK_SYSFS, false)) {
+                        profileRepository.profiles.value
+                            .filter { !it.isStock && !it.lockSysfsNodes }
+                            .forEach { profile ->
+                                profileRepository.saveProfile(profile.copy(lockSysfsNodes = true))
+                            }
+                        prefs.edit().putBoolean(KEY_MIGRATED_DEFAULT_LOCK_SYSFS, true).apply()
+                    }
                 }
 
                 // Seed default cycle subset if unset so 1-tap cycling works out-of-the-box
@@ -309,6 +319,7 @@ class FreqDeckController private constructor(context: Context) {
         private const val PREFS_NAME = "freqdeck_runtime_prefs"
         private const val KEY_BACKEND_TYPE = "backend_type"
         private const val KEY_MOCK_TOPOLOGY = "mock_topology"
+        private const val KEY_MIGRATED_DEFAULT_LOCK_SYSFS = "migrated_default_lock_sysfs_v1"
         private val DEFAULT_CYCLE_IDS = setOf("preset_balanced", "preset_low", "preset_ultra_low")
 
         @Volatile

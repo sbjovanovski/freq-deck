@@ -211,7 +211,7 @@ fun ProfileManagerScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                 }
 
-                                if (profile.lockSysfsNodes) {
+                                if (profile.lockSysfsNodes && !profile.isStock) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer,
                                         shape = RoundedCornerShape(8.dp)

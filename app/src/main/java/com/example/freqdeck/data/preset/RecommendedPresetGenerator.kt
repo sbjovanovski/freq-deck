@@ -119,7 +119,7 @@ object RecommendedPresetGenerator {
                 cpuMinFreqsKhz = cpuMinFreqs,
                 gpuMaxFreqHz = gpuMaxFreqHz,
                 fpsLimit = spec.fpsLimit,
-                lockSysfsNodes = false,
+                lockSysfsNodes = !spec.isStock,
                 isStock = spec.isStock,
                 normalizedRatios = ratiosMap
             )

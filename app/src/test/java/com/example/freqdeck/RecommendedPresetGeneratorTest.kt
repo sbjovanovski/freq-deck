@@ -38,6 +38,13 @@ class RecommendedPresetGeneratorTest {
         assertEquals(120, performance!!.fpsLimit)
         assertEquals(null, stock.fpsLimit)
 
+        // Verify Lock Sysfs Nodes (chmod 444) is enabled by default for all capped presets and off for Stock
+        assertTrue(ultraLow.lockSysfsNodes)
+        assertTrue(low.lockSysfsNodes)
+        assertTrue(balanced.lockSysfsNodes)
+        assertTrue(performance.lockSysfsNodes)
+        assertEquals(false, stock.lockSysfsNodes)
+
         // Verify normalizedRatios populated for cluster ranks
         for (preset in presets) {
             for (policy in topology.cpuPolicies) {
