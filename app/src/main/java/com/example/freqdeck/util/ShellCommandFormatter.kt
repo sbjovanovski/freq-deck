@@ -167,35 +167,64 @@ object ShellCommandFormatter {
         }
 
         // Display Refresh Rate & GameManager FPS Cap
-        val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
-        val panelHz = resolvePanelRefreshRate(effectiveFpsCap, topology.supportedRefreshRates)
-        val maxPanelHz = topology.supportedRefreshRates.maxOrNull() ?: panelHz
-        if (panelHz != null && panelHz > 0) {
-            val hzStr = "$panelHz.0"
-            val maxHzStr = "${maxPanelHz ?: panelHz}.0"
-            // On Lenovo ZUI, key_all_rates selects the OEM refresh mode (60=Normal, 120=Intelligent Auto,
-            // max=Extreme). Writing 30/90/120 to key_all_rates causes ZUI's DisplayModeDirector to reject 30Hz
-            // back to 60Hz or enable mIsIntelligent auto-downgrade. Keep key_all_rates at maxPanelHz so
-            // standard Android peak_refresh_rate + min_refresh_rate govern the exact hardware mode cleanly.
-            commands.add("[ -n \"\$(settings get system key_all_rates 2>/dev/null | grep -v null)\" ] && settings put system key_all_rates $maxHzStr 2>/dev/null")
-            // Clear floor first so lowering peak_refresh_rate (e.g. 120 -> 30) never violates min <= peak
-            commands.add("settings put system min_refresh_rate 0.0 2>/dev/null")
-            commands.add("settings put system peak_refresh_rate $hzStr 2>/dev/null")
-            if (effectiveFpsCap != null) {
-                // Lock min_refresh_rate = peak_refresh_rate so DisplayModeDirector primaryRanges=[hz, hz]
-                // and appRequestRanges=[0, hz], preventing touchTimer/idleTimer/ContentDetection snap-back to 60Hz.
-                commands.add("settings put system min_refresh_rate $hzStr 2>/dev/null")
-            } else {
-                commands.add("cmd display clear-user-preferred-display-mode 2>/dev/null")
-            }
-        }
+        commands.addAll(generateDisplayRefreshCommands(profile, topology))
 
-        // Apply or clear SurfaceFlinger/GameManager per-app FPS cap (essential for 45 FPS on 90Hz+ panels)
+        // Apply or clear SurfaceFlinger/GameManager per-app FPS cap (for ROMs with frameRateOverride enabled)
+        val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
         val targetGameFps = effectiveFpsCap ?: 0
         for (pkg in fpsOverridePackages.sorted()) {
             val safePkg = pkg.trim()
             if (safePkg.isNotEmpty() && safePkg.matches(Regex("[a-zA-Z0-9._]+"))) {
                 commands.add("cmd game set --fps $targetGameFps $safePkg 2>/dev/null")
+            }
+        }
+
+        return commands
+    }
+
+    /**
+     * Builds the display refresh-rate lock commands for [profile].
+     *
+     * On Lenovo ZUI (e.g. Y700 Gen 5), `DisplayModeDirector.onProcessChanged()` mirrors
+     * `Settings.System.key_all_rates` into `peak_refresh_rate` whenever activities switch
+     * (such as closing `ProfilePickerActivity` back into a game), and rejects `key_all_rates=30.0`
+     * by falling back to 60 Hz. Additionally, leaving `min_refresh_rate=0.0` allows SurfaceFlinger's
+     * `ContentDetection` to drop games to 60 Hz after the touch timer expires.
+     *
+     * To guarantee the chosen refresh rate holds across app switches and idle timers:
+     * 1. Set `key_all_rates` to the target Hz when >= 60 Hz (or max panel Hz for < 60 Hz).
+     * 2. Lock BOTH `peak_refresh_rate` and `min_refresh_rate` to the resolved panel Hz.
+     * 3. For capped profiles, also invoke `service call SurfaceFlinger 1035 i32 <hwcModeId>` (root)
+     *    when the SurfaceFlinger display mode ID is known (and `-1` on Stock to release backdoor lock).
+     */
+    fun generateDisplayRefreshCommands(
+        profile: Profile,
+        topology: DeviceTopology
+    ): List<String> {
+        val commands = mutableListOf<String>()
+        val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
+        val panelHz = resolvePanelRefreshRate(effectiveFpsCap, topology.supportedRefreshRates)
+        val maxPanelHz = topology.supportedRefreshRates.maxOrNull() ?: panelHz
+
+        if (panelHz != null && panelHz > 0) {
+            val hzStr = "$panelHz.0"
+            val maxHzStr = "${maxPanelHz ?: panelHz}.0"
+            val zuiAllRatesStr = if (panelHz >= 60) hzStr else maxHzStr
+
+            commands.add("[ -n \"\$(settings get system key_all_rates 2>/dev/null | grep -v null)\" ] && settings put system key_all_rates $zuiAllRatesStr 2>/dev/null")
+            // Clear floor first so lowering peak_refresh_rate (e.g. 165 -> 30) never violates min <= peak
+            commands.add("settings put system min_refresh_rate 0.0 2>/dev/null")
+            commands.add("settings put system peak_refresh_rate $hzStr 2>/dev/null")
+            commands.add("settings put system min_refresh_rate $hzStr 2>/dev/null")
+
+            val sfModeId = topology.displayModeIdsByRefreshRate[panelHz]
+            if (effectiveFpsCap != null && sfModeId != null) {
+                commands.add("service call SurfaceFlinger 1035 i32 $sfModeId 2>/dev/null")
+            } else {
+                commands.add("service call SurfaceFlinger 1035 i32 -1 2>/dev/null")
+                if (effectiveFpsCap == null) {
+                    commands.add("cmd display clear-user-preferred-display-mode 2>/dev/null")
+                }
             }
         }
 

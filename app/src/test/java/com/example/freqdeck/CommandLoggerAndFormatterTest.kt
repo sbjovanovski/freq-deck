@@ -130,7 +130,8 @@ class CommandLoggerAndFormatterTest {
             cpuPolicies = emptyList(),
             gpuTopology = GpuTopology(emptyList(), 0, 0),
             socModel = "SM8850P",
-            supportedRefreshRates = supported
+            supportedRefreshRates = supported,
+            displayModeIdsByRefreshRate = mapOf(120 to 0, 165 to 1, 144 to 2, 90 to 3, 60 to 4, 30 to 5)
         )
 
         val ultraLow = Profile(
@@ -150,6 +151,7 @@ class CommandLoggerAndFormatterTest {
         assertTrue(cmds30.any { it.contains("settings put system key_all_rates 165.0") })
         assertTrue(cmds30.any { it.contains("settings put system peak_refresh_rate 30.0") })
         assertTrue(cmds30.any { it.contains("settings put system min_refresh_rate 30.0") })
+        assertTrue(cmds30.any { it.contains("service call SurfaceFlinger 1035 i32 5") })
         assertTrue(cmds30.any { it.contains("cmd game set --fps 30 com.example.game") })
 
         val stock = Profile(
@@ -169,7 +171,8 @@ class CommandLoggerAndFormatterTest {
         )
         assertTrue(cmdsStock.any { it.contains("settings put system key_all_rates 165.0") })
         assertTrue(cmdsStock.any { it.contains("settings put system peak_refresh_rate 165.0") })
-        assertTrue(cmdsStock.none { it.contains("settings put system min_refresh_rate 165.0") })
+        assertTrue(cmdsStock.any { it.contains("settings put system min_refresh_rate 165.0") })
+        assertTrue(cmdsStock.any { it.contains("service call SurfaceFlinger 1035 i32 -1") })
         assertTrue(cmdsStock.any { it.contains("cmd game set --fps 0 com.example.game") })
     }
 }

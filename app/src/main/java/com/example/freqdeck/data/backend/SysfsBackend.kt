@@ -9,5 +9,6 @@ interface SysfsBackend {
     suspend fun discoverTopology(): DeviceTopology
     suspend fun applyProfile(profile: Profile, topology: DeviceTopology): ApplyResult
     suspend fun readCurrentState(topology: DeviceTopology): LiveHardwareState
+    suspend fun reapplyDisplayRefreshRate(profile: Profile, topology: DeviceTopology) {}
     fun getBackendType(): String
 }

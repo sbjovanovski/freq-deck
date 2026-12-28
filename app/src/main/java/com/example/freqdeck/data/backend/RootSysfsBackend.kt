@@ -151,7 +151,7 @@ class RootSysfsBackend : SysfsBackend {
         discoverThermalAndFpsPaths(shell)
 
         val gpuTopology = discoverGpuTopology(shell)
-        val supportedRefreshRates = discoverSupportedRefreshRates(shell)
+        val (supportedRefreshRates, displayModeIdsByRate) = discoverDisplayModes(shell)
 
         val socModelRes = shell.execCapture(
             "getprop ro.soc.model 2>/dev/null || getprop ro.board.platform 2>/dev/null"
@@ -163,22 +163,39 @@ class RootSysfsBackend : SysfsBackend {
             cpuPolicies = policies,
             gpuTopology = gpuTopology,
             socModel = socModel,
-            supportedRefreshRates = supportedRefreshRates
+            supportedRefreshRates = supportedRefreshRates,
+            displayModeIdsByRefreshRate = displayModeIdsByRate
         )
     }
 
-    private fun discoverSupportedRefreshRates(shell: Shell): List<Int> {
-        val res = shell.execCapture(
+    private fun discoverDisplayModes(shell: Shell): Pair<List<Int>, Map<Int, Int>> {
+        // Primary: parse SurfaceFlinger displayModes for exact (vsyncRate -> modeId) mapping
+        val sfRes = shell.execCapture(
+            "dumpsys SurfaceFlinger 2>/dev/null | grep -E 'vsyncRate=[0-9.]+ Hz' | head -n 16"
+        )
+        val sfRegex = Regex("""\{id=(\d+),\s*hwcId=\d+,\s*resolution=[^,]+,\s*vsyncRate=([0-9.]+)\s*Hz""")
+        val modeIdByRate = mutableMapOf<Int, Int>()
+        for (line in sfRes.out) {
+            val match = sfRegex.find(line) ?: continue
+            val modeId = match.groupValues[1].toIntOrNull() ?: continue
+            val hz = match.groupValues[2].toFloatOrNull()?.let { kotlin.math.round(it).toInt() } ?: continue
+            if (hz in 24..360 && hz !in modeIdByRate) {
+                modeIdByRate[hz] = modeId
+            }
+        }
+
+        val dispRes = shell.execCapture(
             "dumpsys display 2>/dev/null | grep -m 1 'supportedRefreshRates'"
         )
-        val line = res.out.firstOrNull() ?: return emptyList()
-        val match = Regex("""supportedRefreshRates\s*\[([^\]]+)]""").find(line) ?: return emptyList()
-        return match.groupValues[1]
-            .split(",")
-            .mapNotNull { it.trim().toFloatOrNull()?.let { f -> kotlin.math.round(f).toInt() } }
-            .filter { it in 24..360 }
-            .distinct()
-            .sorted()
+        val dispRates = dispRes.out.firstOrNull()?.let { line ->
+            Regex("""supportedRefreshRates\s*\[([^\]]+)]""").find(line)?.groupValues?.getOrNull(1)
+                ?.split(",")
+                ?.mapNotNull { it.trim().toFloatOrNull()?.let { f -> kotlin.math.round(f).toInt() } }
+                ?.filter { it in 24..360 }
+        }.orEmpty()
+
+        val allRates = (modeIdByRate.keys + dispRates).distinct().sorted()
+        return allRates to modeIdByRate
     }
 
     /**
@@ -598,6 +615,18 @@ class RootSysfsBackend : SysfsBackend {
             currentFps = currentFps,
             isCharging = isCharging
         )
+    }
+
+    override suspend fun reapplyDisplayRefreshRate(
+        profile: Profile,
+        topology: DeviceTopology
+    ) = withContext(Dispatchers.IO) {
+        val shell = acquireShell(forceRetryRoot = false)
+        if (!shell.isRoot) return@withContext
+        val cmds = ShellCommandFormatter.generateDisplayRefreshCommands(profile, topology)
+        if (cmds.isNotEmpty()) {
+            shell.execCapture(*cmds.toTypedArray())
+        }
     }
 
     override fun getBackendType(): String = "Root"

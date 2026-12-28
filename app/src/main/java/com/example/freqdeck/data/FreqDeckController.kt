@@ -236,12 +236,24 @@ class FreqDeckController private constructor(context: Context) {
                 ClockForgeTileService.requestTileUpdate(appContext)
                 backgroundScope.launch {
                     refreshLiveState()
+                    // Re-assert display refresh rate after ProfilePickerActivity / window transitions finish
+                    // so OEM DisplayModeDirector.onProcessChanged() (e.g. Lenovo ZUI) cannot revert peak_refresh_rate.
+                    kotlinx.coroutines.delay(500L)
+                    if (profileRepository.activeProfile.value?.id == profile.id) {
+                        runCatching { currentBackend.reapplyDisplayRefreshRate(profile, topology) }
+                    }
                 }
                 result
             } finally {
                 _isApplyingProfile.value = false
             }
         }
+    }
+
+    suspend fun reapplyActiveDisplayRefreshRate() {
+        val topology = _deviceTopology.value ?: return
+        val active = profileRepository.activeProfile.value ?: return
+        runCatching { currentBackend.reapplyDisplayRefreshRate(active, topology) }
     }
 
     /**

@@ -438,7 +438,15 @@ class FloatingOverlayService : Service() {
                         } ?: controller.profiles.value.find { it.isStock }
                         if (fallback != null && controller.activeProfile.value?.id != fallback.id) {
                             runCatching { controller.applyProfile(fallback) }
+                        } else {
+                            delay(350L)
+                            controller.reapplyActiveDisplayRefreshRate()
                         }
+                    } else {
+                        // App transition without profile change: re-assert refresh rate after OEM
+                        // DisplayModeDirector.onProcessChanged() settles (e.g. Lenovo ZUI resetting 30Hz).
+                        delay(350L)
+                        controller.reapplyActiveDisplayRefreshRate()
                     }
                 }
                 delay(FOREGROUND_POLL_INTERVAL_MS)
