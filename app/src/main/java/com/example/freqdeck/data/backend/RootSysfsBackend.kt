@@ -188,7 +188,7 @@ class RootSysfsBackend : SysfsBackend {
      */
     private fun detectActiveAppPackage(shell: Shell): String? {
         val res = shell.execCapture(
-            "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|ResumedActivity|mResumedActivity|VisibleActivity' | head -n 8"
+            "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|ResumedActivity|mResumedActivity|VisibleActivity|Hist #0|Hist #1' | head -n 10"
         )
         val pkgRegex = Regex("""([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/""")
         val ignoredPrefixes = listOf(

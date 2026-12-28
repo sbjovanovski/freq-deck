@@ -147,7 +147,9 @@ class CommandLoggerAndFormatterTest {
             topology = topology,
             fpsOverridePackages = setOf("com.example.game")
         )
+        assertTrue(cmds30.any { it.contains("settings put system key_all_rates 165.0") })
         assertTrue(cmds30.any { it.contains("settings put system peak_refresh_rate 30.0") })
+        assertTrue(cmds30.any { it.contains("settings put system min_refresh_rate 30.0") })
         assertTrue(cmds30.any { it.contains("cmd game set --fps 30 com.example.game") })
 
         val stock = Profile(
@@ -165,7 +167,9 @@ class CommandLoggerAndFormatterTest {
             topology = topology,
             fpsOverridePackages = setOf("com.example.game")
         )
+        assertTrue(cmdsStock.any { it.contains("settings put system key_all_rates 165.0") })
         assertTrue(cmdsStock.any { it.contains("settings put system peak_refresh_rate 165.0") })
+        assertTrue(cmdsStock.none { it.contains("settings put system min_refresh_rate 165.0") })
         assertTrue(cmdsStock.any { it.contains("cmd game set --fps 0 com.example.game") })
     }
 }

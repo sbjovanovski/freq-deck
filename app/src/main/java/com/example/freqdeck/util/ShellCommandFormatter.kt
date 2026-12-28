@@ -169,13 +169,23 @@ object ShellCommandFormatter {
         // Display Refresh Rate & GameManager FPS Cap
         val effectiveFpsCap = if (profile.isStock) null else profile.fpsLimit
         val panelHz = resolvePanelRefreshRate(effectiveFpsCap, topology.supportedRefreshRates)
+        val maxPanelHz = topology.supportedRefreshRates.maxOrNull() ?: panelHz
         if (panelHz != null && panelHz > 0) {
             val hzStr = "$panelHz.0"
+            val maxHzStr = "${maxPanelHz ?: panelHz}.0"
+            // On Lenovo ZUI, key_all_rates selects the OEM refresh mode (60=Normal, 120=Intelligent Auto,
+            // max=Extreme). Writing 30/90/120 to key_all_rates causes ZUI's DisplayModeDirector to reject 30Hz
+            // back to 60Hz or enable mIsIntelligent auto-downgrade. Keep key_all_rates at maxPanelHz so
+            // standard Android peak_refresh_rate + min_refresh_rate govern the exact hardware mode cleanly.
+            commands.add("[ -n \"\$(settings get system key_all_rates 2>/dev/null | grep -v null)\" ] && settings put system key_all_rates $maxHzStr 2>/dev/null")
+            // Clear floor first so lowering peak_refresh_rate (e.g. 120 -> 30) never violates min <= peak
             commands.add("settings put system min_refresh_rate 0.0 2>/dev/null")
             commands.add("settings put system peak_refresh_rate $hzStr 2>/dev/null")
-            // Lenovo ZUI / OEM refresh-rate mirror key (only update if present on device)
-            commands.add("[ -n \"\$(settings get system key_all_rates 2>/dev/null | grep -v null)\" ] && settings put system key_all_rates $hzStr 2>/dev/null")
-            if (effectiveFpsCap == null) {
+            if (effectiveFpsCap != null) {
+                // Lock min_refresh_rate = peak_refresh_rate so DisplayModeDirector primaryRanges=[hz, hz]
+                // and appRequestRanges=[0, hz], preventing touchTimer/idleTimer/ContentDetection snap-back to 60Hz.
+                commands.add("settings put system min_refresh_rate $hzStr 2>/dev/null")
+            } else {
                 commands.add("cmd display clear-user-preferred-display-mode 2>/dev/null")
             }
         }
