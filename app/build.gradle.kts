@@ -100,8 +100,7 @@ android {
                 signingConfig = signingConfigs.getByName("freqdeck")
             }
             optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                enable = false
             }
         }
     }
@@ -169,7 +168,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.core)
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation(libs.kotlinx.serialization.json)
     implementation("com.github.topjohnwu.libsu:core:5.2.2")
     implementation(libs.logging.interceptor)
     implementation(libs.moshi.kotlin)
