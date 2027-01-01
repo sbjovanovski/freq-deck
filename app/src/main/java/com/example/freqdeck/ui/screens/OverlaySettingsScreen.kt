@@ -1024,7 +1024,7 @@ private fun ManagedAppsPickerDialog(
     )
 }
 
-@Preview(name = "Overlay Settings Preview", showBackground = true)
+@Preview(name = "Overlay Settings Preview", showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun OverlaySettingsScreenPreview() {
     FreqDeckTheme {

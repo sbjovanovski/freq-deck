@@ -731,7 +731,7 @@ private fun ProfilePickerRow(
     }
 }
 
-@Preview(name = "Quick Profile Picker Overlay")
+@Preview(name = "Quick Profile Picker Overlay", widthDp = 412, heightDp = 915)
 @Composable
 fun ProfilePickerOverlayPreview() {
     FreqDeckTheme {
@@ -740,7 +740,7 @@ fun ProfilePickerOverlayPreview() {
         ProfilePickerOverlay(
             profiles = presets,
             activeProfile = presets.getOrNull(2),
-            backendType = BackendType.MOCK,
+            backendType = BackendType.ROOT,
             isHudEnabled = true,
             hudLayoutMode = HudLayoutMode.HORIZONTAL,
             isBusy = false,

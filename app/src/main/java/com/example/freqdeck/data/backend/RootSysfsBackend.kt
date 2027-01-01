@@ -1,5 +1,6 @@
 package com.example.freqdeck.data.backend
 
+import com.example.freqdeck.BuildConfig
 import com.example.freqdeck.data.logging.CommandLogger
 import com.example.freqdeck.data.model.ApplyResult
 import com.example.freqdeck.data.model.BypassChargingStatus
@@ -237,6 +238,7 @@ class RootSysfsBackend : SysfsBackend {
         )
         val pkgRegex = Regex("""([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/""")
         val ignoredPrefixes = listOf(
+            BuildConfig.APPLICATION_ID,
             "com.example.freqdeck",
             "com.android.systemui",
             "com.zui.launcher",

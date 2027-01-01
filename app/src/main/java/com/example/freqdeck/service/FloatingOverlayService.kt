@@ -1386,9 +1386,9 @@ class FloatingOverlayService : Service() {
         private val MSI_VALUE_LIGHT = "#F1F5F9".toColorInt()
         private val HUD_SEP_COLOR = "#546E7A".toColorInt()
 
-        const val ACTION_START = "com.example.freqdeck.action.START_OVERLAY"
-        const val ACTION_STOP = "com.example.freqdeck.action.STOP_OVERLAY"
-        const val ACTION_CYCLE_NEXT = "com.example.freqdeck.action.CYCLE_NEXT_PROFILE"
+        const val ACTION_START = "com.sbjovanovski.freqdeck.action.START_OVERLAY"
+        const val ACTION_STOP = "com.sbjovanovski.freqdeck.action.STOP_OVERLAY"
+        const val ACTION_CYCLE_NEXT = "com.sbjovanovski.freqdeck.action.CYCLE_NEXT_PROFILE"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

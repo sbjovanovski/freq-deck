@@ -2,6 +2,12 @@
 
 **FreqDeck** is a root-powered Android hardware performance controller, live telemetry HUD, and battery thermal guard built with Jetpack Compose and Material 3. It discovers your device's CPU clusters, GPU frequency tables, display refresh rates, and charging interfaces directly from Linux `sysfs`, allowing you to create, switch, and benchmark custom performance profiles on the fly—without leaving your game or app.
 
+## Screenshots
+
+| Dashboard & Thermal Guard | Profile Manager | Overlay & HUD | Quick Profile Picker |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/dashboard.png" alt="FreqDeck Dashboard and Thermal Guard" width="200" /> | <img src="docs/screenshots/profiles.png" alt="FreqDeck Profile Manager" width="200" /> | <img src="docs/screenshots/overlay-hud.png" alt="FreqDeck Overlay and HUD Settings" width="200" /> | <img src="docs/screenshots/quick-picker.png" alt="FreqDeck Quick Profile Picker Overlay" width="200" /> |
+
 ---
 
 ## What FreqDeck Does
@@ -65,7 +71,7 @@
 | **Android System Services** | `TileService` (Quick Settings), `WindowManager` (`SYSTEM_ALERT_WINDOW` foreground service), `UsageStatsManager`, `BroadcastReceiver` (`BOOT_COMPLETED`), `FileProvider` |
 | **GPU Benchmarking** | OpenGL ES 2.0 (`GLSurfaceView` / `GLES20`) |
 | **Networking & Serialization** | OkHttp `5.3.2`, `kotlinx-serialization-json` `1.11.0`, `SharedPreferences` |
-| **Build & CI/CD** | Gradle `9.6.0`, Android Gradle Plugin `9.5.3`, KSP `2.3.8`, GitHub Actions (`softprops/action-gh-release`) |
+| **Build & CI/CD** | Gradle `9.6.0`, Android Gradle Plugin `9.5.3` (with R8 optimization), GitHub Actions (`softprops/action-gh-release`) |
 | **Testing** | JUnit 4, `kotlinx-coroutines-test`, AndroidX Test & Espresso |
 
 ---
@@ -91,9 +97,13 @@
 1. **Android Studio** supporting **Android Gradle Plugin 9.5.3** and **Gradle 9.6.0**.
 2. **Android SDK Platform 37** (`compileSdk = 37`).
 3. **JDK 21+** (GitHub Actions uses Temurin JDK 21; Gradle Daemon JVM toolchain is configured in [`gradle/gradle-daemon-jvm.properties`](gradle/gradle-daemon-jvm.properties), compiling to Java 11 bytecode).
-4. *(Optional)* **Signing Keystore** for persistent release/debug builds (see [Signing Configuration](#signing-configuration)).
+4. *(Optional)* **Signing Keystore** (`keystore.properties` or `SIGNING_*` environment variables) for persistent release/debug builds.
 5. *(Optional)* **GitHub CLI (`gh`)** if you want `./scripts/release.sh` to publish GitHub Releases directly from your machine.
 
 ## Safety Note
 
 FreqDeck writes directly to kernel `sysfs` frequency, permission, and charging nodes using root privileges. Settings applied to `sysfs` are volatile and reset automatically after a reboot unless **Apply on Boot** is enabled. Use caution when locking `sysfs` nodes or adjusting charging controls on untested kernels.
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.

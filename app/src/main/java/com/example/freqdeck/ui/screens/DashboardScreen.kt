@@ -63,7 +63,9 @@ import androidx.compose.ui.unit.dp
 
 import com.example.freqdeck.data.backend.MockSysfsBackend
 import com.example.freqdeck.data.backend.MockTopologyType
+import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.LiveHardwareState
+import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.Profile
 import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
@@ -961,30 +963,49 @@ fun DashboardScreen(
     }
 }
 
-@Preview(name = "Dashboard Dark Preview", showBackground = true)
+@Preview(name = "Dashboard Dark Preview", showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun DashboardScreenPreview() {
     FreqDeckTheme {
         val mockTopology = MockSysfsBackend.getMockTopology(MockTopologyType.THREE_CLUSTER)
         val mockState = MainUiState(
-            backendType = BackendType.MOCK,
+            backendType = BackendType.ROOT,
+            isRootGranted = true,
             mockTopologyType = MockTopologyType.THREE_CLUSTER,
             deviceTopology = mockTopology,
             liveState = LiveHardwareState(
                 cpuCurFreqsKhz = mapOf(0 to 1200000L, 4 to 1800000L, 7 to 2400000L),
-                cpuMaxFreqsKhz = mapOf(0 to 2000000L, 4 to 2800000L, 7 to 3360000L),
-                gpuCurFreqHz = 680000000L,
-                gpuMaxPwrlevel = 0,
-                gpuThermalPwrlevel = 0
+                cpuMaxFreqsKhz = mapOf(0 to 1800000L, 4 to 2500000L, 7 to 2800000L),
+                gpuCurFreqHz = 540000000L,
+                gpuMaxFreqHz = 600000000L,
+                gpuMaxPwrlevel = 1,
+                gpuThermalPwrlevel = 0,
+                batteryTempC = 36.4f,
+                powerWatts = 4.2f,
+                batteryPercent = 82
             ),
             activeProfile = Profile(
                 id = "balanced",
-                name = "Balanced Profile",
-                description = "Optimal balance between performance and battery life",
-                accentColorHex = "#00E5FF",
+                name = "Balanced",
+                description = "Optimal balance between performance and battery (~65% cap, 90 FPS)",
+                accentColorHex = "#00BCD4",
                 iconTag = "balance",
                 cpuMaxFreqsKhz = mapOf(0 to 1800000L, 4 to 2500000L, 7 to 2800000L),
+                gpuMaxFreqHz = 600000000L,
+                fpsLimit = 90,
+                lockSysfsNodes = true,
                 isStock = false
+            ),
+            overlaySettings = OverlaySettings(
+                batteryThermalGuardEnabled = true,
+                maxBatteryTempC = 40.0f,
+                bypassChargingEnabled = true
+            ),
+            bypassChargingStatus = BypassChargingStatus(
+                isSupported = true,
+                isEnabled = true,
+                backendLabel = "qcom-battery/restrict_chg",
+                message = "Bypass charging ON via qcom-battery/restrict_chg"
             )
         )
         DashboardScreen(

@@ -354,37 +354,51 @@ fun ProfileManagerScreen(
     }
 }
 
-@Preview(name = "Profile Manager Preview", showBackground = true)
+@Preview(name = "Profile Manager Preview", showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun ProfileManagerScreenPreview() {
     FreqDeckTheme {
         val mockTopology = MockSysfsBackend.getMockTopology(MockTopologyType.THREE_CLUSTER)
         val mockProfiles = listOf(
             Profile(
-                id = "stock",
+                id = "preset_balanced",
+                name = "Balanced",
+                description = "Optimal balance between performance and battery (~65% cap, 90 FPS)",
+                accentColorHex = "#00BCD4",
+                iconTag = "balance",
+                cpuMaxFreqsKhz = mapOf(0 to 1800000L, 4 to 2500000L, 7 to 2800000L),
+                gpuMaxFreqHz = 600000000L,
+                fpsLimit = 90,
+                isStock = false,
+                lockSysfsNodes = true
+            ),
+            Profile(
+                id = "preset_performance",
+                name = "Performance",
+                description = "Sustained gaming & heavy workloads (~85% cap, 120 FPS)",
+                accentColorHex = "#FF9800",
+                iconTag = "speed",
+                cpuMaxFreqsKhz = mapOf(0 to 1900000L, 4 to 2600000L, 7 to 3000000L),
+                gpuMaxFreqHz = 650000000L,
+                fpsLimit = 120,
+                isStock = false,
+                lockSysfsNodes = true
+            ),
+            Profile(
+                id = "preset_stock",
                 name = "Stock (Default)",
-                description = "Restores factory 100% max frequencies",
+                description = "Restores factory 100% clocks & max supported display FPS",
                 accentColorHex = "#9C27B0",
                 iconTag = "restore",
                 cpuMaxFreqsKhz = mapOf(0 to 2000000L, 4 to 2800000L, 7 to 3360000L),
                 gpuMaxFreqHz = 680000000L,
-                isStock = true
-            ),
-            Profile(
-                id = "balanced",
-                name = "Balanced Profile",
-                description = "Optimal balance between performance and battery life",
-                accentColorHex = "#00E5FF",
-                iconTag = "balance",
-                cpuMaxFreqsKhz = mapOf(0 to 1800000L, 4 to 2500000L, 7 to 2800000L),
-                gpuMaxFreqHz = 600000000L,
-                isStock = false,
-                lockSysfsNodes = true
+                isStock = true,
+                lockSysfsNodes = false
             )
         )
         ProfileManagerScreen(
             profiles = mockProfiles,
-            activeProfile = mockProfiles[1],
+            activeProfile = mockProfiles[0],
             topology = mockTopology,
             onBack = {},
             onApplyProfile = {},
