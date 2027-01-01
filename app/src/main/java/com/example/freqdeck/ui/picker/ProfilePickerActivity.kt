@@ -30,11 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,8 +67,10 @@ import com.example.freqdeck.MainActivity
 import com.example.freqdeck.data.FreqDeckController
 import com.example.freqdeck.data.backend.MockSysfsBackend
 import com.example.freqdeck.data.backend.MockTopologyType
+import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.HudLayoutMode
 import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.model.ThermalGuardStatus
 import com.example.freqdeck.data.preset.RecommendedPresetGenerator
 import com.example.freqdeck.service.FloatingOverlayService
 import com.example.freqdeck.ui.BackendType
@@ -94,6 +98,8 @@ class ProfilePickerActivity : ComponentActivity() {
                 val activeProfile by controller.activeProfile.collectAsStateWithLifecycle()
                 val backendType by controller.backendType.collectAsStateWithLifecycle()
                 val overlaySettings by controller.overlaySettings.collectAsStateWithLifecycle()
+                val bypassStatus by controller.bypassChargingStatus.collectAsStateWithLifecycle()
+                val thermalStatus by controller.thermalGuardStatus.collectAsStateWithLifecycle()
                 val isHudRunning by FloatingOverlayService.isHudRunning.collectAsStateWithLifecycle()
                 val isApplying by controller.isApplyingProfile.collectAsStateWithLifecycle()
                 val isRefreshing by controller.isRefreshing.collectAsStateWithLifecycle()
@@ -109,6 +115,9 @@ class ProfilePickerActivity : ComponentActivity() {
                     backendType = backendType,
                     isHudEnabled = isHudRunning,
                     hudLayoutMode = overlaySettings.hudLayoutMode,
+                    bypassStatus = bypassStatus,
+                    thermalStatus = thermalStatus,
+                    maxBatteryTempC = overlaySettings.maxBatteryTempC,
                     isBusy = isApplying || isRefreshing,
                     onSelectProfile = { profile ->
                         scope.launch {
@@ -154,6 +163,27 @@ class ProfilePickerActivity : ComponentActivity() {
                             HudLayoutMode.VERTICAL
                         }
                         controller.overlaySettingsRepository.setHudLayoutMode(next)
+                    },
+                    onToggleBypassCharging = { enabled ->
+                        scope.launch {
+                            val status = controller.setBypassCharging(enabled)
+                            Toast.makeText(
+                                applicationContext,
+                                status.message ?: if (status.isEnabled) "Bypass charging ON" else "Bypass charging OFF",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onToggleThermalGuard = { enabled ->
+                        scope.launch {
+                            controller.setBatteryThermalGuardEnabled(enabled)
+                            val targetC = overlaySettings.maxBatteryTempC.toInt()
+                            Toast.makeText(
+                                applicationContext,
+                                if (enabled) "Thermal Guard ON (≤${targetC}°C)" else "Thermal Guard OFF",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     },
                     onApplyStock = {
                         scope.launch {
@@ -215,10 +245,15 @@ fun ProfilePickerOverlay(
     backendType: BackendType,
     isHudEnabled: Boolean,
     hudLayoutMode: HudLayoutMode,
+    bypassStatus: BypassChargingStatus = BypassChargingStatus(),
+    thermalStatus: ThermalGuardStatus = ThermalGuardStatus(),
+    maxBatteryTempC: Float = 40f,
     isBusy: Boolean,
     onSelectProfile: (Profile) -> Unit,
     onToggleHud: (Boolean) -> Unit,
     onToggleHudLayout: () -> Unit,
+    onToggleBypassCharging: (Boolean) -> Unit = {},
+    onToggleThermalGuard: (Boolean) -> Unit = {},
     onApplyStock: () -> Unit,
     onOpenFullApp: () -> Unit,
     onDismiss: () -> Unit
@@ -353,8 +388,8 @@ fun ProfilePickerOverlay(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 330.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .heightIn(max = 250.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
                         items(profiles, key = { it.id }) { profile ->
@@ -441,6 +476,120 @@ fun ProfilePickerOverlay(
                             checked = isHudEnabled,
                             onCheckedChange = onToggleHud
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Quick Bypass Charging & Battery Thermal Guard Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BatteryChargingFull,
+                                    contentDescription = null,
+                                    tint = if (bypassStatus.isEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Bypass Charging",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (bypassStatus.isEnabled) {
+                                            "Active • Direct USB power"
+                                        } else {
+                                            "Pause battery charge while plugged in"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (bypassStatus.isEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = bypassStatus.isEnabled,
+                                onCheckedChange = onToggleBypassCharging
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Thermostat,
+                                    contentDescription = null,
+                                    tint = if (thermalStatus.isEnabled) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Max Battery Temp (${maxBatteryTempC.toInt()}°C)",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = when {
+                                            thermalStatus.isActivelyThrottling -> {
+                                                val fpsTxt = thermalStatus.activeFpsCap?.let { " • ${it}FPS" }.orEmpty()
+                                                "${thermalStatus.stageLabel} ${thermalStatus.clockScalePercent}%$fpsTxt"
+                                            }
+                                            thermalStatus.isEnabled -> "Guarding ≤${maxBatteryTempC.toInt()}°C • Nominal"
+                                            else -> "Auto-scale clocks & FPS to stay cool"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (thermalStatus.isEnabled) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = thermalStatus.isEnabled,
+                                onCheckedChange = onToggleThermalGuard
+                            )
+                        }
                     }
                 }
 

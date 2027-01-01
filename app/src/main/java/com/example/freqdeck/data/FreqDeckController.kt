@@ -6,10 +6,12 @@ import com.example.freqdeck.data.backend.MockTopologyType
 import com.example.freqdeck.data.backend.RootSysfsBackend
 import com.example.freqdeck.data.backend.SysfsBackend
 import com.example.freqdeck.data.model.ApplyResult
+import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.DeviceTopology
 import com.example.freqdeck.data.model.LiveHardwareState
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.model.ThermalGuardStatus
 import com.example.freqdeck.data.preset.RecommendedPresetGenerator
 import com.example.freqdeck.data.repository.OverlaySettingsRepository
 import com.example.freqdeck.data.repository.ProfileRepository
@@ -18,6 +20,7 @@ import com.example.freqdeck.service.FloatingOverlayService
 import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.util.OverlayPermissionHelper
 import com.example.freqdeck.util.SystemTelemetryHelper
+import com.example.freqdeck.util.ThermalGuardGovernor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +72,21 @@ class FreqDeckController private constructor(context: Context) {
 
     private val _isRootGranted = MutableStateFlow<Boolean?>(null)
     val isRootGranted: StateFlow<Boolean?> = _isRootGranted.asStateFlow()
+
+    private val _bypassChargingStatus = MutableStateFlow(BypassChargingStatus())
+    val bypassChargingStatus: StateFlow<BypassChargingStatus> = _bypassChargingStatus.asStateFlow()
+
+    private val thermalGuardGovernor = ThermalGuardGovernor()
+    private val _thermalGuardStatus = MutableStateFlow(
+        thermalGuardGovernor.buildStatus(
+            enabled = overlaySettingsRepository.settings.value.batteryThermalGuardEnabled,
+            targetTempC = overlaySettingsRepository.settings.value.maxBatteryTempC
+        )
+    )
+    val thermalGuardStatus: StateFlow<ThermalGuardStatus> = _thermalGuardStatus.asStateFlow()
+
+    @Volatile
+    private var lastLiveRefreshMs: Long = 0L
 
     val profiles: StateFlow<List<Profile>> = profileRepository.profiles
     val activeProfile: StateFlow<Profile?> = profileRepository.activeProfile
@@ -173,6 +191,23 @@ class FreqDeckController private constructor(context: Context) {
                 }
 
                 _liveState.value = runCatching { enrichLiveState(currentBackend.readCurrentState(topology)) }.getOrNull()
+                lastLiveRefreshMs = System.currentTimeMillis()
+                _bypassChargingStatus.value = runCatching { currentBackend.readBypassChargingStatus() }
+                    .getOrDefault(BypassChargingStatus())
+                overlaySettingsRepository.setBypassChargingEnabled(_bypassChargingStatus.value.isEnabled)
+
+                val loadedSettings = overlaySettingsRepository.settings.value
+                _thermalGuardStatus.value = thermalGuardGovernor.buildStatus(
+                    enabled = loadedSettings.batteryThermalGuardEnabled,
+                    targetTempC = loadedSettings.maxBatteryTempC,
+                    batteryTempC = _liveState.value?.batteryTempC,
+                    baseProfile = profileRepository.activeProfile.value,
+                    topology = topology
+                )
+                if (loadedSettings.batteryThermalGuardEnabled) {
+                    runCatching { FloatingOverlayService.start(appContext) }
+                }
+
                 ClockForgeTileService.requestTileUpdate(appContext)
                 topology
             } finally {
@@ -186,6 +221,7 @@ class FreqDeckController private constructor(context: Context) {
         return runCatching {
             val state = enrichLiveState(currentBackend.readCurrentState(topology))
             _liveState.value = state
+            lastLiveRefreshMs = System.currentTimeMillis()
             state
         }.getOrNull()
     }
@@ -221,6 +257,17 @@ class FreqDeckController private constructor(context: Context) {
                     }
                 }
                 profileRepository.setActiveProfileId(profile.id)
+                // User explicitly chose a profile: reset thermal guard stepping back to level 0 on the new ceiling
+                thermalGuardGovernor.reset()
+                val curSettings = overlaySettingsRepository.settings.value
+                _thermalGuardStatus.value = thermalGuardGovernor.buildStatus(
+                    enabled = curSettings.batteryThermalGuardEnabled,
+                    targetTempC = curSettings.maxBatteryTempC,
+                    level = 0,
+                    batteryTempC = _liveState.value?.batteryTempC,
+                    baseProfile = profile,
+                    topology = topology
+                )
                 // Immediately update cached max limits so UI/HUD reflects the switch with zero delay,
                 // then refresh full telemetry asynchronously without blocking the picker close.
                 _liveState.value?.let { prev ->
@@ -239,7 +286,9 @@ class FreqDeckController private constructor(context: Context) {
                     // Re-assert display refresh rate after ProfilePickerActivity / window transitions finish
                     // so OEM DisplayModeDirector.onProcessChanged() (e.g. Lenovo ZUI) cannot revert peak_refresh_rate.
                     kotlinx.coroutines.delay(500L)
-                    if (profileRepository.activeProfile.value?.id == profile.id) {
+                    if (profileRepository.activeProfile.value?.id == profile.id &&
+                        thermalGuardGovernor.currentLevel() == 0
+                    ) {
                         runCatching { currentBackend.reapplyDisplayRefreshRate(profile, topology) }
                     }
                 }
@@ -253,7 +302,144 @@ class FreqDeckController private constructor(context: Context) {
     suspend fun reapplyActiveDisplayRefreshRate() {
         val topology = _deviceTopology.value ?: return
         val active = profileRepository.activeProfile.value ?: return
-        runCatching { currentBackend.reapplyDisplayRefreshRate(active, topology) }
+        val effective = if (overlaySettingsRepository.settings.value.batteryThermalGuardEnabled &&
+            thermalGuardGovernor.currentLevel() > 0
+        ) {
+            thermalGuardGovernor.buildEffectiveProfile(active, topology)
+        } else {
+            active
+        }
+        runCatching { currentBackend.reapplyDisplayRefreshRate(effective, topology) }
+    }
+
+    suspend fun setBatteryThermalGuardEnabled(enabled: Boolean) {
+        overlaySettingsRepository.setBatteryThermalGuardEnabled(enabled)
+        val settings = overlaySettingsRepository.settings.value
+        val topology = _deviceTopology.value
+        val active = profileRepository.activeProfile.value
+
+        if (enabled) {
+            _thermalGuardStatus.value = thermalGuardGovernor.buildStatus(
+                enabled = true,
+                targetTempC = settings.maxBatteryTempC,
+                batteryTempC = _liveState.value?.batteryTempC
+                    ?: SystemTelemetryHelper.readBatteryFallback(appContext)?.batteryTempC,
+                baseProfile = active,
+                topology = topology
+            )
+            runCatching { FloatingOverlayService.start(appContext) }
+            evaluateThermalGuardTick()
+        } else {
+            val wasThrottling = thermalGuardGovernor.currentLevel() > 0
+            thermalGuardGovernor.reset()
+            _thermalGuardStatus.value = thermalGuardGovernor.buildStatus(
+                enabled = false,
+                targetTempC = settings.maxBatteryTempC,
+                level = 0,
+                batteryTempC = _liveState.value?.batteryTempC,
+                baseProfile = active,
+                topology = topology
+            )
+            if (wasThrottling && active != null) {
+                runCatching { applyProfile(active) }
+            }
+            val s = overlaySettingsRepository.settings.value
+            if (!s.overlayEnabled && !s.hudEnabled && !s.perAppAutoSwitchEnabled) {
+                FloatingOverlayService.stop(appContext)
+            }
+        }
+    }
+
+    suspend fun setMaxBatteryTempC(tempC: Float) {
+        overlaySettingsRepository.setMaxBatteryTempC(tempC)
+        val settings = overlaySettingsRepository.settings.value
+        _thermalGuardStatus.value = thermalGuardGovernor.buildStatus(
+            enabled = settings.batteryThermalGuardEnabled,
+            targetTempC = settings.maxBatteryTempC,
+            batteryTempC = _liveState.value?.batteryTempC
+                ?: SystemTelemetryHelper.readBatteryFallback(appContext)?.batteryTempC,
+            baseProfile = profileRepository.activeProfile.value,
+            topology = _deviceTopology.value
+        )
+        if (settings.batteryThermalGuardEnabled) {
+            evaluateThermalGuardTick()
+        }
+    }
+
+    /**
+     * Periodic evaluation called by [FloatingOverlayService] every ~2.5s while Thermal Guard is ON.
+     * Steps CPU/GPU clocks and (if needed) display FPS smoothly to keep battery temperature under
+     * the configured ceiling, layered beneath the user's selected active profile.
+     */
+    suspend fun evaluateThermalGuardTick() {
+        val settings = overlaySettingsRepository.settings.value
+        if (!settings.batteryThermalGuardEnabled) return
+
+        val topology = _deviceTopology.value ?: ensureInitialized()
+        val baseProfile = profileRepository.activeProfile.value ?: return
+        val nowMs = System.currentTimeMillis()
+
+        // Prefer fresh live telemetry when HUD is polling, otherwise read zero-overhead Android BatteryManager
+        val batteryTempC = if (_backendType.value == BackendType.MOCK) {
+            if (nowMs - lastLiveRefreshMs > 2000L) refreshLiveState()?.batteryTempC else _liveState.value?.batteryTempC
+        } else {
+            val freshCached = if (nowMs - lastLiveRefreshMs <= 2000L) _liveState.value?.batteryTempC else null
+            freshCached ?: SystemTelemetryHelper.readBatteryFallback(appContext)?.batteryTempC
+                ?: _liveState.value?.batteryTempC
+        }
+
+        val decision = thermalGuardGovernor.evaluate(
+            batteryTempC = batteryTempC,
+            targetTempC = settings.maxBatteryTempC,
+            nowMs = nowMs,
+            baseProfile = baseProfile,
+            topology = topology
+        )
+        _thermalGuardStatus.value = decision.status
+
+        if (decision.levelChanged) {
+            val effectiveProfile = thermalGuardGovernor.buildEffectiveProfile(
+                baseProfile = baseProfile,
+                topology = topology,
+                level = decision.newLevel
+            )
+            applyMutex.withLock {
+                val result = currentBackend.applyProfile(effectiveProfile, topology)
+                _liveState.value?.let { prev ->
+                    _liveState.value = prev.copy(
+                        cpuMaxFreqsKhz = if (result.actualCpuMaxFreqsKhz.isNotEmpty()) {
+                            result.actualCpuMaxFreqsKhz
+                        } else {
+                            prev.cpuMaxFreqsKhz
+                        },
+                        gpuMaxFreqHz = result.actualGpuMaxFreqHz ?: prev.gpuMaxFreqHz,
+                        batteryTempC = batteryTempC ?: prev.batteryTempC
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun setBypassCharging(enabled: Boolean): BypassChargingStatus {
+        ensureInitialized()
+        // Optimistically update switch state for crisp 1-tap UI feedback, then settle with verified hardware state
+        _bypassChargingStatus.value = _bypassChargingStatus.value.copy(isEnabled = enabled)
+        val status = currentBackend.setBypassCharging(enabled)
+        _bypassChargingStatus.value = status
+        overlaySettingsRepository.setBypassChargingEnabled(status.isEnabled)
+        backgroundScope.launch {
+            kotlinx.coroutines.delay(500L)
+            refreshLiveState()
+        }
+        return status
+    }
+
+    suspend fun refreshBypassChargingStatus(): BypassChargingStatus {
+        val status = runCatching { currentBackend.readBypassChargingStatus() }
+            .getOrDefault(BypassChargingStatus())
+        _bypassChargingStatus.value = status
+        overlaySettingsRepository.setBypassChargingEnabled(status.isEnabled)
+        return status
     }
 
     /**
@@ -270,7 +456,7 @@ class FreqDeckController private constructor(context: Context) {
         } else {
             overlaySettingsRepository.setHudEnabled(false)
             val s = overlaySettingsRepository.settings.value
-            if (!s.overlayEnabled && !s.perAppAutoSwitchEnabled) {
+            if (!s.overlayEnabled && !s.perAppAutoSwitchEnabled && !s.batteryThermalGuardEnabled) {
                 FloatingOverlayService.stop(appContext)
             }
         }

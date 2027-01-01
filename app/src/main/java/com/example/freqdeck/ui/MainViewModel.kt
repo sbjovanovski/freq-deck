@@ -8,6 +8,7 @@ import com.example.freqdeck.data.FreqDeckController
 import com.example.freqdeck.data.backend.MockTopologyType
 import com.example.freqdeck.data.logging.CommandLogger
 import com.example.freqdeck.data.model.BenchmarkResult
+import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.CommandLogEntry
 import com.example.freqdeck.data.model.DeviceTopology
 import com.example.freqdeck.data.model.HudLayoutMode
@@ -15,6 +16,7 @@ import com.example.freqdeck.data.model.LiveHardwareState
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.OverlayTapAction
 import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.model.ThermalGuardStatus
 import com.example.freqdeck.data.update.GitHubUpdateChecker
 import com.example.freqdeck.data.update.UpdateCheckResult
 import com.example.freqdeck.data.update.UpdateInfo
@@ -68,6 +70,8 @@ data class MainUiState(
     val isApplyingProfile: Boolean = false,
     val isRefreshing: Boolean = false,
     val isRootGranted: Boolean? = null,
+    val bypassChargingStatus: BypassChargingStatus = BypassChargingStatus(),
+    val thermalGuardStatus: ThermalGuardStatus = ThermalGuardStatus(),
     val updateState: AppUpdateUiState = AppUpdateUiState(),
     val toastMessage: String? = null
 )
@@ -157,6 +161,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             FloatingOverlayService.isHudRunning.collect { running ->
                 _uiState.update { it.copy(isHudRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            controller.bypassChargingStatus.collect { status ->
+                _uiState.update { it.copy(bypassChargingStatus = status) }
+            }
+        }
+        viewModelScope.launch {
+            controller.thermalGuardStatus.collect { status ->
+                _uiState.update { it.copy(thermalGuardStatus = status) }
             }
         }
     }
@@ -281,7 +295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
             val s = controller.overlaySettings.value
-            if (!s.hudEnabled && !s.perAppAutoSwitchEnabled) {
+            if (!s.hudEnabled && !s.perAppAutoSwitchEnabled && !s.batteryThermalGuardEnabled) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Floating switcher stopped") }
@@ -302,10 +316,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             val s = controller.overlaySettings.value
-            if (!s.overlayEnabled && !s.hudEnabled) {
+            if (!s.overlayEnabled && !s.hudEnabled && !s.batteryThermalGuardEnabled) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching disabled") }
+        }
+    }
+
+    fun setBatteryThermalGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            controller.setBatteryThermalGuardEnabled(enabled)
+            val targetC = controller.overlaySettings.value.maxBatteryTempC.toInt()
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (enabled) {
+                        "Battery Thermal Guard ON (target ≤${targetC}°C)"
+                    } else {
+                        "Battery Thermal Guard OFF"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setMaxBatteryTempC(tempC: Float) {
+        viewModelScope.launch {
+            controller.setMaxBatteryTempC(tempC)
+        }
+    }
+
+    fun setBypassChargingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val status = controller.setBypassCharging(enabled)
+            _uiState.update {
+                it.copy(
+                    toastMessage = status.message ?: if (status.isEnabled) {
+                        "Bypass charging enabled"
+                    } else {
+                        "Bypass charging disabled"
+                    }
+                )
+            }
         }
     }
 

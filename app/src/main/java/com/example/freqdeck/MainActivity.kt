@@ -100,6 +100,9 @@ class MainActivity : ComponentActivity() {
                     onSetPerAppAutoSwitchEnabled = viewModel::setPerAppAutoSwitchEnabled,
                     onSetAppProfileRule = viewModel::setAppProfileRule,
                     onSetPerAppDefaultProfileId = viewModel::setPerAppDefaultProfileId,
+                    onSetBatteryThermalGuardEnabled = viewModel::setBatteryThermalGuardEnabled,
+                    onSetMaxBatteryTempC = viewModel::setMaxBatteryTempC,
+                    onSetBypassChargingEnabled = viewModel::setBypassChargingEnabled,
                     onSetApplyOnBootEnabled = viewModel::setApplyOnBootEnabled,
                     onSetBootProfileId = viewModel::setBootProfileId,
                     onSetAutoStartOverlayOnBoot = viewModel::setAutoStartOverlayOnBoot,
@@ -147,6 +150,9 @@ fun MainAppContent(
     onSetPerAppAutoSwitchEnabled: (Boolean) -> Unit,
     onSetAppProfileRule: (String, String?) -> Unit,
     onSetPerAppDefaultProfileId: (String?) -> Unit,
+    onSetBatteryThermalGuardEnabled: (Boolean) -> Unit,
+    onSetMaxBatteryTempC: (Float) -> Unit,
+    onSetBypassChargingEnabled: (Boolean) -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
     onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
@@ -196,7 +202,10 @@ fun MainAppContent(
                         },
                         onOpenBenchmark = { currentScreen = AppScreen.BENCHMARK },
                         onOpenLogSheet = { showLogSheet = true },
-                        onRefreshTopology = onRefreshTopology
+                        onRefreshTopology = onRefreshTopology,
+                        onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
+                        onSetMaxBatteryTempC = onSetMaxBatteryTempC,
+                        onSetBypassChargingEnabled = onSetBypassChargingEnabled
                     )
                 }
                 AppScreen.PROFILE_MANAGER -> {
@@ -252,6 +261,9 @@ fun MainAppContent(
                         onSetPerAppAutoSwitchEnabled = onSetPerAppAutoSwitchEnabled,
                         onSetAppProfileRule = onSetAppProfileRule,
                         onSetPerAppDefaultProfileId = onSetPerAppDefaultProfileId,
+                        onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
+                        onSetMaxBatteryTempC = onSetMaxBatteryTempC,
+                        onSetBypassChargingEnabled = onSetBypassChargingEnabled,
                         onLoadInstalledApps = onLoadInstalledApps,
                         onSetApplyOnBootEnabled = onSetApplyOnBootEnabled,
                         onSetBootProfileId = onSetBootProfileId,
@@ -369,6 +381,9 @@ fun MainAppContentPreview() {
             onSetPerAppAutoSwitchEnabled = {},
             onSetAppProfileRule = { _, _ -> },
             onSetPerAppDefaultProfileId = {},
+            onSetBatteryThermalGuardEnabled = {},
+            onSetMaxBatteryTempC = {},
+            onSetBypassChargingEnabled = {},
             onSetApplyOnBootEnabled = {},
             onSetBootProfileId = {},
             onSetAutoStartOverlayOnBoot = {},

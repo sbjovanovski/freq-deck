@@ -90,6 +90,7 @@ import com.example.freqdeck.data.preset.RecommendedPresetGenerator
 import com.example.freqdeck.data.update.GitHubUpdateChecker
 import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
+import com.example.freqdeck.ui.components.BatteryThermalProtectionCard
 import com.example.freqdeck.ui.theme.FreqDeckTheme
 import com.example.freqdeck.util.InstalledAppInfo
 import com.example.freqdeck.util.OverlayPermissionHelper
@@ -104,6 +105,9 @@ fun SettingsScreen(
     onSetPerAppAutoSwitchEnabled: (Boolean) -> Unit,
     onSetAppProfileRule: (String, String?) -> Unit,
     onSetPerAppDefaultProfileId: (String?) -> Unit,
+    onSetBatteryThermalGuardEnabled: (Boolean) -> Unit = {},
+    onSetMaxBatteryTempC: (Float) -> Unit = {},
+    onSetBypassChargingEnabled: (Boolean) -> Unit = {},
     onLoadInstalledApps: () -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
@@ -246,6 +250,19 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // 1b. Battery Thermal Guard & Bypass Charging Card
+            item {
+                BatteryThermalProtectionCard(
+                    settings = overlaySettings,
+                    bypassStatus = state.bypassChargingStatus,
+                    thermalStatus = state.thermalGuardStatus,
+                    currentBatteryTempC = state.liveState?.batteryTempC,
+                    onSetBypassChargingEnabled = onSetBypassChargingEnabled,
+                    onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
+                    onSetMaxBatteryTempC = onSetMaxBatteryTempC
+                )
             }
 
             // 2. Per-App Profile Management Card

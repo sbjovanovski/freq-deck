@@ -24,6 +24,7 @@ class MockSysfsBackend(
     private val simulatedCpuMaxFreqsKhz = mutableMapOf<Int, Long>()
     private val simulatedCpuCurFreqsKhz = mutableMapOf<Int, Long>()
     private var simulatedGpuMaxFreqHz: Long? = null
+    private var simulatedBypassCharging: Boolean = false
 
     fun setTopologyType(type: MockTopologyType) {
         activeTopologyType = type
@@ -149,8 +150,35 @@ class MockSysfsBackend(
             gpuTempC = mockGpuTemp,
             socTempC = mockSocTemp,
             currentFps = mockFps,
-            isCharging = false
+            isCharging = !simulatedBypassCharging
         )
+    }
+
+    override suspend fun readBypassChargingStatus(): com.example.freqdeck.data.model.BypassChargingStatus {
+        return com.example.freqdeck.data.model.BypassChargingStatus(
+            isSupported = true,
+            isEnabled = simulatedBypassCharging,
+            backendLabel = "Mock PMIC",
+            message = if (simulatedBypassCharging) "Bypass charging active (mock)" else "Normal charging (mock)"
+        )
+    }
+
+    override suspend fun setBypassCharging(enabled: Boolean): com.example.freqdeck.data.model.BypassChargingStatus {
+        simulatedBypassCharging = enabled
+        CommandLogger.log(
+            CommandLogEntry(
+                profileName = if (enabled) "Bypass Charging ON" else "Bypass Charging OFF",
+                commands = listOf(
+                    if (enabled) "echo 1 > /sys/class/qcom-battery/restrict_chg; echo 0 > /sys/class/qcom-battery/restrict_cur"
+                    else "echo 0 > /sys/class/qcom-battery/restrict_chg"
+                ),
+                stdout = "[MOCK] Bypass charging ${if (enabled) "enabled" else "disabled"}",
+                exitCode = 0,
+                durationMs = 5,
+                isMock = true
+            )
+        )
+        return readBypassChargingStatus()
     }
 
     override fun getBackendType(): String = "Mock"

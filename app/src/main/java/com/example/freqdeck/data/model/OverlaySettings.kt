@@ -35,6 +35,9 @@ data class OverlaySettings(
     val hudOpacity: Float = DEFAULT_HUD_OPACITY,
     val hudTouchThrough: Boolean = false,
     val hudLayoutMode: HudLayoutMode = HudLayoutMode.VERTICAL,
+    val batteryThermalGuardEnabled: Boolean = false,
+    val maxBatteryTempC: Float = DEFAULT_MAX_BATTERY_TEMP_C,
+    val bypassChargingEnabled: Boolean = false,
     val lastBubbleX: Int = 24,
     val lastBubbleY: Int = 320,
     val lastHudX: Int = 24,
@@ -52,5 +55,9 @@ data class OverlaySettings(
         const val MIN_HUD_OPACITY = 0.35f
         const val MAX_HUD_OPACITY = 1.0f
         const val DEFAULT_HUD_OPACITY = 0.88f
+
+        const val MIN_MAX_BATTERY_TEMP_C = 32.0f
+        const val MAX_MAX_BATTERY_TEMP_C = 48.0f
+        const val DEFAULT_MAX_BATTERY_TEMP_C = 40.0f
     }
 }

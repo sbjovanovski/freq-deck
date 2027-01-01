@@ -47,6 +47,9 @@ class OverlaySettingsRepositoryTest {
         assertTrue(settings.cycleProfileIds.isEmpty())
         assertFalse(settings.onlyShowInManagedApps)
         assertTrue(settings.managedAppPackages.isEmpty())
+        assertFalse(settings.batteryThermalGuardEnabled)
+        assertEquals(OverlaySettings.DEFAULT_MAX_BATTERY_TEMP_C, settings.maxBatteryTempC, 0.001f)
+        assertFalse(settings.bypassChargingEnabled)
     }
 
     @Test
@@ -62,6 +65,9 @@ class OverlaySettingsRepositoryTest {
         repository.setPerAppAutoSwitchEnabled(true)
         repository.setAppProfileRule("com.example.game", "preset_performance")
         repository.setPerAppDefaultProfileId("preset_low")
+        repository.setBatteryThermalGuardEnabled(true)
+        repository.setMaxBatteryTempC(60.0f) // Above max -> clamped to 48.0
+        repository.setBypassChargingEnabled(true)
         repository.setHudEnabled(true)
         repository.setHudOpacity(0.10f) // Below min -> clamped
         repository.setHudTouchThrough(true)
@@ -84,6 +90,9 @@ class OverlaySettingsRepositoryTest {
         assertTrue(reloaded.perAppAutoSwitchEnabled)
         assertEquals("preset_performance", reloaded.perAppProfileRules["com.example.game"])
         assertEquals("preset_low", reloaded.perAppDefaultProfileId)
+        assertTrue(reloaded.batteryThermalGuardEnabled)
+        assertEquals(OverlaySettings.MAX_MAX_BATTERY_TEMP_C, reloaded.maxBatteryTempC, 0.001f)
+        assertTrue(reloaded.bypassChargingEnabled)
         assertTrue(reloaded.hudEnabled)
         assertEquals(OverlaySettings.MIN_HUD_OPACITY, reloaded.hudOpacity, 0.001f)
         assertTrue(reloaded.hudTouchThrough)

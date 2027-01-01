@@ -174,6 +174,18 @@ class OverlaySettingsRepository(private val storageDir: File) {
         updateSettings { it.copy(perAppDefaultProfileId = profileId) }
     }
 
+    fun setBatteryThermalGuardEnabled(enabled: Boolean) {
+        updateSettings { it.copy(batteryThermalGuardEnabled = enabled) }
+    }
+
+    fun setMaxBatteryTempC(tempC: Float) {
+        updateSettings { it.copy(maxBatteryTempC = tempC) }
+    }
+
+    fun setBypassChargingEnabled(enabled: Boolean) {
+        updateSettings { it.copy(bypassChargingEnabled = enabled) }
+    }
+
     fun updateBubblePosition(x: Int, y: Int) {
         updateSettings { it.copy(lastBubbleX = x, lastBubbleY = y) }
     }
@@ -213,6 +225,10 @@ class OverlaySettingsRepository(private val storageDir: File) {
             hudOpacity = settings.hudOpacity.coerceIn(
                 OverlaySettings.MIN_HUD_OPACITY,
                 OverlaySettings.MAX_HUD_OPACITY
+            ),
+            maxBatteryTempC = settings.maxBatteryTempC.coerceIn(
+                OverlaySettings.MIN_MAX_BATTERY_TEMP_C,
+                OverlaySettings.MAX_MAX_BATTERY_TEMP_C
             )
         )
     }

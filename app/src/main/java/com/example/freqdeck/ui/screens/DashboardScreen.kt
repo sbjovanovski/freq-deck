@@ -67,6 +67,7 @@ import com.example.freqdeck.data.model.LiveHardwareState
 import com.example.freqdeck.data.model.Profile
 import com.example.freqdeck.ui.BackendType
 import com.example.freqdeck.ui.MainUiState
+import com.example.freqdeck.ui.components.BatteryThermalProtectionCard
 import com.example.freqdeck.ui.theme.FreqDeckTheme
 import com.example.freqdeck.util.FreqFormatter
 import java.util.Locale
@@ -85,7 +86,10 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit,
     onOpenBenchmark: () -> Unit,
     onOpenLogSheet: () -> Unit,
-    onRefreshTopology: () -> Unit
+    onRefreshTopology: () -> Unit,
+    onSetBatteryThermalGuardEnabled: (Boolean) -> Unit = {},
+    onSetMaxBatteryTempC: (Float) -> Unit = {},
+    onSetBypassChargingEnabled: (Boolean) -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -491,6 +495,19 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Battery Thermal Guard & Bypass Charging Card
+            item {
+                BatteryThermalProtectionCard(
+                    settings = state.overlaySettings,
+                    bypassStatus = state.bypassChargingStatus,
+                    thermalStatus = state.thermalGuardStatus,
+                    currentBatteryTempC = state.liveState?.batteryTempC,
+                    onSetBypassChargingEnabled = onSetBypassChargingEnabled,
+                    onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
+                    onSetMaxBatteryTempC = onSetMaxBatteryTempC
+                )
             }
 
             // Section Header: Live Gauges

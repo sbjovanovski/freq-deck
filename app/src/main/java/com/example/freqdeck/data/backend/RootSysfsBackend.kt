@@ -2,6 +2,7 @@ package com.example.freqdeck.data.backend
 
 import com.example.freqdeck.data.logging.CommandLogger
 import com.example.freqdeck.data.model.ApplyResult
+import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.CommandLogEntry
 import com.example.freqdeck.data.model.CpuPolicy
 import com.example.freqdeck.data.model.DeviceTopology
@@ -41,7 +42,34 @@ class RootSysfsBackend : SysfsBackend {
     @Volatile
     private var cachedDrmFpsPath: String? = null
 
+    @Volatile
+    private var cachedBypassStrategy: BypassStrategy? = null
+
+    @Volatile
+    private var hasZuiBypassSetting: Boolean = false
+
     private val overriddenFpsPackages = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private sealed class BypassStrategy(val label: String) {
+        class SingleNode(
+            label: String,
+            val path: String,
+            val bypassValue: String,
+            val normalValue: String
+        ) : BypassStrategy(label)
+
+        class QcomRestrictCharge(
+            val restrictChgPath: String = "/sys/class/qcom-battery/restrict_chg",
+            val restrictCurPath: String = "/sys/class/qcom-battery/restrict_cur"
+        ) : BypassStrategy("qcom-battery/restrict_chg")
+
+        class ChargeControlLimit(
+            val limitPath: String,
+            val maxLimitValue: String
+        ) : BypassStrategy("power_supply/charge_control_limit")
+
+        object ZuiGlobalSetting : BypassStrategy("Lenovo ZUI Bypass")
+    }
 
     /**
      * Obtains a [Shell] instance, discarding any previously cached non-root shell
@@ -626,6 +654,248 @@ class RootSysfsBackend : SysfsBackend {
         val cmds = ShellCommandFormatter.generateDisplayRefreshCommands(profile, topology)
         if (cmds.isNotEmpty()) {
             shell.execCapture(*cmds.toTypedArray())
+        }
+    }
+
+    override suspend fun readBypassChargingStatus(): BypassChargingStatus = withContext(Dispatchers.IO) {
+        val shell = acquireShell(forceRetryRoot = false)
+        if (!shell.isRoot) {
+            return@withContext BypassChargingStatus(
+                isSupported = false,
+                isEnabled = false,
+                message = "Root access required for hardware bypass charging"
+            )
+        }
+        val strategy = cachedBypassStrategy ?: discoverBypassStrategy(shell).also {
+            cachedBypassStrategy = it
+        }
+        if (strategy == null) {
+            return@withContext BypassChargingStatus(
+                isSupported = false,
+                isEnabled = false,
+                message = "No supported bypass charging sysfs node found on this kernel"
+            )
+        }
+        val enabled = readBypassState(shell, strategy)
+        BypassChargingStatus(
+            isSupported = true,
+            isEnabled = enabled,
+            backendLabel = strategy.label,
+            message = if (enabled) "Bypass active (${strategy.label})" else "Normal charging (${strategy.label})"
+        )
+    }
+
+    override suspend fun setBypassCharging(enabled: Boolean): BypassChargingStatus = withContext(Dispatchers.IO) {
+        val startTime = System.currentTimeMillis()
+        var shell = acquireShell(forceRetryRoot = false)
+        if (!shell.isRoot) {
+            shell = acquireShell(forceRetryRoot = true)
+        }
+        if (!shell.isRoot) {
+            return@withContext BypassChargingStatus(
+                isSupported = false,
+                isEnabled = false,
+                message = "Root access required to toggle bypass charging"
+            )
+        }
+
+        val strategy = cachedBypassStrategy ?: discoverBypassStrategy(shell).also {
+            cachedBypassStrategy = it
+        }
+        if (strategy == null) {
+            return@withContext BypassChargingStatus(
+                isSupported = false,
+                isEnabled = false,
+                message = "No supported bypass charging sysfs node found on this device"
+            )
+        }
+
+        val commands = mutableListOf<String>()
+        when (strategy) {
+            is BypassStrategy.SingleNode -> {
+                val targetVal = if (enabled) strategy.bypassValue else strategy.normalValue
+                commands.add("chmod 644 ${strategy.path} 2>/dev/null")
+                commands.add("echo \"$targetVal\" > ${strategy.path}")
+            }
+            is BypassStrategy.QcomRestrictCharge -> {
+                commands.add("chmod 644 ${strategy.restrictChgPath} ${strategy.restrictCurPath} 2>/dev/null")
+                if (enabled) {
+                    commands.add("echo \"0\" > ${strategy.restrictCurPath}")
+                    commands.add("echo \"1\" > ${strategy.restrictChgPath}")
+                } else {
+                    commands.add("echo \"0\" > ${strategy.restrictChgPath}")
+                }
+            }
+            is BypassStrategy.ChargeControlLimit -> {
+                val targetVal = if (enabled) strategy.maxLimitValue else "0"
+                commands.add("chmod 644 ${strategy.limitPath} 2>/dev/null")
+                commands.add("echo \"$targetVal\" > ${strategy.limitPath}")
+            }
+            BypassStrategy.ZuiGlobalSetting -> {
+                val targetVal = if (enabled) "1" else "0"
+                commands.add("settings put global intelligent_bypass_charging_value $targetVal")
+            }
+        }
+
+        if (hasZuiBypassSetting && strategy !is BypassStrategy.ZuiGlobalSetting) {
+            val zuiVal = if (enabled) "1" else "0"
+            commands.add("settings put global intelligent_bypass_charging_value $zuiVal 2>/dev/null")
+        }
+
+        val execResult = shell.execCapture(*commands.toTypedArray())
+
+        // Qualcomm PMIC Glink (pmic-glink:battery-charger) updates sysfs asynchronously via ADSP IPC.
+        // Wait briefly and retry readback up to ~600ms so the first tap reflects the settled hardware state.
+        var verifiedEnabled = readBypassState(shell, strategy)
+        if (verifiedEnabled != enabled) {
+            for (attempt in 1..4) {
+                kotlinx.coroutines.delay(150L)
+                verifiedEnabled = readBypassState(shell, strategy)
+                if (verifiedEnabled == enabled) break
+            }
+        }
+        val duration = System.currentTimeMillis() - startTime
+
+        CommandLogger.log(
+            CommandLogEntry(
+                profileName = if (enabled) "Bypass Charging ON" else "Bypass Charging OFF",
+                commands = commands,
+                stdout = buildString {
+                    if (execResult.out.isNotEmpty()) appendLine(execResult.out.joinToString("\n"))
+                    append("Readback (${strategy.label}): enabled=$verifiedEnabled")
+                },
+                stderr = execResult.err.joinToString("\n"),
+                exitCode = execResult.code,
+                durationMs = duration,
+                isMock = false
+            )
+        )
+
+        BypassChargingStatus(
+            isSupported = true,
+            isEnabled = verifiedEnabled,
+            backendLabel = strategy.label,
+            message = if (verifiedEnabled == enabled) {
+                if (verifiedEnabled) {
+                    "Bypass charging ON via ${strategy.label}"
+                } else {
+                    "Normal charging restored via ${strategy.label}"
+                }
+            } else {
+                "Kernel rejected write on ${strategy.label} (state=${if (verifiedEnabled) "ON" else "OFF"})"
+            }
+        )
+    }
+
+    private fun discoverBypassStrategy(shell: Shell): BypassStrategy? {
+        val probe = shell.execCapture(
+            "for p in " +
+                "/sys/class/power_supply/battery/battery_charging_enabled " +
+                "/sys/class/power_supply/battery/charging_enabled " +
+                "/sys/class/power_supply/battery/charge_disable " +
+                "/sys/class/qcom-battery/restrict_chg " +
+                "/sys/class/qcom-battery/restrict_cur " +
+                "/sys/class/power_supply/battery/charge_control_limit " +
+                "/sys/class/power_supply/battery/charge_control_limit_max " +
+                "/sys/class/power_supply/battery/input_suspend; " +
+                "do [ -e \"\$p\" ] && echo \"EXISTS=\$p=\$(cat \"\$p\" 2>/dev/null)\"; done",
+            "echo \"ZUI_BYPASS=\$(settings get global intelligent_bypass_charging_value 2>/dev/null)\""
+        )
+
+        val found = mutableMapOf<String, String>()
+        var zuiSettingVal: String? = null
+        for (line in probe.out) {
+            when {
+                line.startsWith("EXISTS=") -> {
+                    val rest = line.removePrefix("EXISTS=")
+                    val eq = rest.indexOf('=')
+                    if (eq > 0) {
+                        found[rest.substring(0, eq)] = rest.substring(eq + 1).trim()
+                    }
+                }
+                line.startsWith("ZUI_BYPASS=") -> {
+                    val v = line.removePrefix("ZUI_BYPASS=").trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                        zuiSettingVal = v
+                    }
+                }
+            }
+        }
+
+        hasZuiBypassSetting = zuiSettingVal != null
+
+        if ("/sys/class/power_supply/battery/battery_charging_enabled" in found) {
+            return BypassStrategy.SingleNode(
+                label = "battery/battery_charging_enabled",
+                path = "/sys/class/power_supply/battery/battery_charging_enabled",
+                bypassValue = "0",
+                normalValue = "1"
+            )
+        }
+        if ("/sys/class/power_supply/battery/charging_enabled" in found) {
+            return BypassStrategy.SingleNode(
+                label = "battery/charging_enabled",
+                path = "/sys/class/power_supply/battery/charging_enabled",
+                bypassValue = "0",
+                normalValue = "1"
+            )
+        }
+        if ("/sys/class/power_supply/battery/charge_disable" in found) {
+            return BypassStrategy.SingleNode(
+                label = "battery/charge_disable",
+                path = "/sys/class/power_supply/battery/charge_disable",
+                bypassValue = "1",
+                normalValue = "0"
+            )
+        }
+        if ("/sys/class/qcom-battery/restrict_chg" in found &&
+            "/sys/class/qcom-battery/restrict_cur" in found
+        ) {
+            return BypassStrategy.QcomRestrictCharge()
+        }
+        val maxLimit = found["/sys/class/power_supply/battery/charge_control_limit_max"]?.toIntOrNull()
+        if ("/sys/class/power_supply/battery/charge_control_limit" in found && maxLimit != null && maxLimit > 0) {
+            return BypassStrategy.ChargeControlLimit(
+                limitPath = "/sys/class/power_supply/battery/charge_control_limit",
+                maxLimitValue = maxLimit.toString()
+            )
+        }
+        if ("/sys/class/power_supply/battery/input_suspend" in found) {
+            return BypassStrategy.SingleNode(
+                label = "battery/input_suspend",
+                path = "/sys/class/power_supply/battery/input_suspend",
+                bypassValue = "1",
+                normalValue = "0"
+            )
+        }
+        if (hasZuiBypassSetting) {
+            return BypassStrategy.ZuiGlobalSetting
+        }
+        return null
+    }
+
+    private fun readBypassState(shell: Shell, strategy: BypassStrategy): Boolean {
+        return when (strategy) {
+            is BypassStrategy.SingleNode -> {
+                val value = shell.execCapture("cat ${strategy.path} 2>/dev/null")
+                    .out.firstOrNull()?.trim()
+                value == strategy.bypassValue
+            }
+            is BypassStrategy.QcomRestrictCharge -> {
+                val value = shell.execCapture("cat ${strategy.restrictChgPath} 2>/dev/null")
+                    .out.firstOrNull()?.trim()
+                value == "1"
+            }
+            is BypassStrategy.ChargeControlLimit -> {
+                val value = shell.execCapture("cat ${strategy.limitPath} 2>/dev/null")
+                    .out.firstOrNull()?.trim()
+                value == strategy.maxLimitValue
+            }
+            BypassStrategy.ZuiGlobalSetting -> {
+                val value = shell.execCapture("settings get global intelligent_bypass_charging_value 2>/dev/null")
+                    .out.firstOrNull()?.trim()
+                value == "1"
+            }
         }
     }
 

@@ -40,7 +40,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val settings = controller.overlaySettingsRepository.loadSettings()
                 if (!settings.applyOnBootEnabled &&
                     !settings.autoStartOverlayOnBoot &&
-                    !settings.perAppAutoSwitchEnabled
+                    !settings.perAppAutoSwitchEnabled &&
+                    !settings.batteryThermalGuardEnabled
                 ) {
                     return@launch
                 }
@@ -126,8 +127,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 }
 
                 if (!overlayServiceStarted &&
-                    settings.perAppAutoSwitchEnabled &&
-                    OverlayPermissionHelper.hasUsageStatsPermission(appContext)
+                    (
+                        (settings.perAppAutoSwitchEnabled &&
+                            OverlayPermissionHelper.hasUsageStatsPermission(appContext)) ||
+                            settings.batteryThermalGuardEnabled
+                        )
                 ) {
                     runCatching {
                         withContext(Dispatchers.Main) {

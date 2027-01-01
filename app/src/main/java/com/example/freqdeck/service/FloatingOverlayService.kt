@@ -105,11 +105,16 @@ class FloatingOverlayService : Service() {
     private var stateObserverJob: Job? = null
     private var foregroundFilterJob: Job? = null
     private var perAppWatcherJob: Job? = null
+    private var thermalGuardJob: Job? = null
     private var hudPollingJob: Job? = null
 
     private var currentSettings: OverlaySettings = OverlaySettings()
     private var currentActiveProfile: Profile? = null
     private var currentLiveState: LiveHardwareState? = null
+    private var currentThermalStatus: com.example.freqdeck.data.model.ThermalGuardStatus =
+        com.example.freqdeck.data.model.ThermalGuardStatus()
+    private var currentBypassStatus: com.example.freqdeck.data.model.BypassChargingStatus =
+        com.example.freqdeck.data.model.BypassChargingStatus()
     private var isManagedAppVisible: Boolean = true
     private var lastObservedPerAppPackage: String? = null
     private var wasInMappedApp: Boolean = false
@@ -128,6 +133,7 @@ class FloatingOverlayService : Service() {
                 controller.overlaySettingsRepository.setOverlayEnabled(false)
                 controller.overlaySettingsRepository.setHudEnabled(false)
                 controller.overlaySettingsRepository.setPerAppAutoSwitchEnabled(false)
+                controller.overlaySettingsRepository.setBatteryThermalGuardEnabled(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -142,7 +148,7 @@ class FloatingOverlayService : Service() {
         if (needsOverlayWindow && !OverlayPermissionHelper.canDrawOverlays(this)) {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
             controller.overlaySettingsRepository.setHudEnabled(false)
-            if (!settings.perAppAutoSwitchEnabled) {
+            if (!settings.perAppAutoSwitchEnabled && !settings.batteryThermalGuardEnabled) {
                 Toast.makeText(
                     applicationContext,
                     "Overlay permission required for floating switcher / HUD",
@@ -156,7 +162,8 @@ class FloatingOverlayService : Service() {
         val refreshedSettings = controller.overlaySettings.value
         if (!refreshedSettings.overlayEnabled &&
             !refreshedSettings.hudEnabled &&
-            !refreshedSettings.perAppAutoSwitchEnabled
+            !refreshedSettings.perAppAutoSwitchEnabled &&
+            !refreshedSettings.batteryThermalGuardEnabled
         ) {
             stopSelf()
             return START_NOT_STICKY
@@ -219,6 +226,7 @@ class FloatingOverlayService : Service() {
         _isHudRunning.value = false
         foregroundFilterJob?.cancel()
         perAppWatcherJob?.cancel()
+        thermalGuardJob?.cancel()
         hudPollingJob?.cancel()
         snapAnimator?.cancel()
         detachBubble()
@@ -284,6 +292,8 @@ class FloatingOverlayService : Service() {
             if (settings.overlayEnabled) add("Bubble")
             if (settings.hudEnabled) add("HUD")
             if (settings.perAppAutoSwitchEnabled) add("Auto-Profile")
+            if (settings.batteryThermalGuardEnabled) add("Thermal ≤${settings.maxBatteryTempC.toInt()}°C")
+            if (currentBypassStatus.isEnabled) add("Bypass")
         }.joinToString(" + ").ifEmpty { "Overlay" }
 
         val profileLabel = activeProfile?.name ?: "No active profile"
@@ -320,11 +330,19 @@ class FloatingOverlayService : Service() {
             combine(
                 controller.overlaySettings,
                 controller.activeProfile,
-                controller.liveState
-            ) { settings, activeProfile, liveState ->
+                controller.liveState,
+                controller.thermalGuardStatus,
+                controller.bypassChargingStatus
+            ) { settings, activeProfile, liveState, thermalStatus, bypassStatus ->
+                currentThermalStatus = thermalStatus
+                currentBypassStatus = bypassStatus
                 Triple(settings, activeProfile, liveState)
             }.collect { (settings, activeProfile, liveState) ->
-                if (!settings.overlayEnabled && !settings.hudEnabled && !settings.perAppAutoSwitchEnabled) {
+                if (!settings.overlayEnabled &&
+                    !settings.hudEnabled &&
+                    !settings.perAppAutoSwitchEnabled &&
+                    !settings.batteryThermalGuardEnabled
+                ) {
                     stopSelf()
                     return@collect
                 }
@@ -396,6 +414,23 @@ class FloatingOverlayService : Service() {
 
         if (perAppChanged || (settings.perAppAutoSwitchEnabled && perAppWatcherJob == null)) {
             syncPerAppWatcherLoop(settings)
+        }
+
+        if (settings.batteryThermalGuardEnabled) {
+            ensureThermalGuardLoopRunning()
+        } else {
+            thermalGuardJob?.cancel()
+            thermalGuardJob = null
+        }
+    }
+
+    private fun ensureThermalGuardLoopRunning() {
+        if (thermalGuardJob?.isActive == true) return
+        thermalGuardJob = serviceScope.launch {
+            while (isActive && currentSettings.batteryThermalGuardEnabled) {
+                runCatching { controller.evaluateThermalGuardTick() }
+                delay(THERMAL_GUARD_POLL_INTERVAL_MS)
+            }
         }
     }
 
@@ -1038,11 +1073,17 @@ class FloatingOverlayService : Service() {
 
             val shortProfile = profileName.substringBefore(" (").uppercase(Locale.US)
             sb.appendStyled(shortProfile, accentColor, bold = true)
+            if (currentThermalStatus.isActivelyThrottling) {
+                sb.appendStyled(" T${currentThermalStatus.clockScalePercent}%", MSI_FPS_LABEL, bold = true)
+            }
             appendSep()
             sb.appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
             sb.appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
             sb.appendStyled(frameMsStr, MSI_VALUE_LIGHT)
-            if (powerValStr != null) {
+            if (currentBypassStatus.isEnabled) {
+                appendSep()
+                sb.appendStyled("BYP", MSI_CPU_LABEL, bold = true)
+            } else if (powerValStr != null) {
                 appendSep()
                 sb.appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
                 sb.appendStyled(powerValStr, powerColor)
@@ -1086,13 +1127,19 @@ class FloatingOverlayService : Service() {
             return
         } else {
             hudProfileText?.apply {
-                text = profileName.uppercase(Locale.US)
+                text = if (currentThermalStatus.isActivelyThrottling) {
+                    "${profileName.uppercase(Locale.US)} • T${currentThermalStatus.clockScalePercent}%"
+                } else {
+                    profileName.uppercase(Locale.US)
+                }
                 setTextColor(accentColor)
             }
 
-            // Header right: Power / Charging readout
+            // Header right: Bypass badge or Power / Charging readout
             val powerHeader = SpannableStringBuilder().apply {
-                if (powerValStr != null) {
+                if (currentBypassStatus.isEnabled) {
+                    appendStyled("BYPASS", MSI_CPU_LABEL, bold = true)
+                } else if (powerValStr != null) {
                     appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
                     appendStyled(powerValStr, powerColor)
                 }
@@ -1311,6 +1358,7 @@ class FloatingOverlayService : Service() {
         private const val HUD_MIN_WIDTH_DP = 228
         private const val SNAP_DURATION_MS = 220L
         private const val FOREGROUND_POLL_INTERVAL_MS = 1000L
+        private const val THERMAL_GUARD_POLL_INTERVAL_MS = 2500L
         private const val HUD_POLL_INTERVAL_MS = 1000L
 
         private val BUBBLE_FILL_COLOR = "#E6191F2D".toColorInt()
