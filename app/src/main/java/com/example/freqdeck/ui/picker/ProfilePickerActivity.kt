@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
@@ -100,6 +101,7 @@ class ProfilePickerActivity : ComponentActivity() {
                 val overlaySettings by controller.overlaySettings.collectAsStateWithLifecycle()
                 val bypassStatus by controller.bypassChargingStatus.collectAsStateWithLifecycle()
                 val thermalStatus by controller.thermalGuardStatus.collectAsStateWithLifecycle()
+                val liveState by controller.liveState.collectAsStateWithLifecycle()
                 val isHudRunning by FloatingOverlayService.isHudRunning.collectAsStateWithLifecycle()
                 val isApplying by controller.isApplyingProfile.collectAsStateWithLifecycle()
                 val isRefreshing by controller.isRefreshing.collectAsStateWithLifecycle()
@@ -118,6 +120,11 @@ class ProfilePickerActivity : ComponentActivity() {
                     bypassStatus = bypassStatus,
                     thermalStatus = thermalStatus,
                     maxBatteryTempC = overlaySettings.maxBatteryTempC,
+                    overrideOemThermalCap = overlaySettings.overrideOemThermalCap,
+                    isOemThermalThrottling = liveState?.isOemThermalThrottling == true,
+                    oemThrottleLabel = liveState?.activeCoolingThrottles
+                        ?.firstOrNull { it.isOemUserspace && it.curState > 0 }
+                        ?.let { "${it.type} ${it.curState}/${it.maxState}" },
                     isBusy = isApplying || isRefreshing,
                     onSelectProfile = { profile ->
                         scope.launch {
@@ -185,6 +192,20 @@ class ProfilePickerActivity : ComponentActivity() {
                             ).show()
                         }
                     },
+                    onToggleOverrideOemThermal = { enabled ->
+                        scope.launch {
+                            val result = controller.setOverrideOemThermalCap(enabled)
+                            Toast.makeText(
+                                applicationContext,
+                                if (enabled) {
+                                    result?.message ?: "OEM Thermal Override ON"
+                                } else {
+                                    "OEM Thermal Override OFF"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
                     onApplyStock = {
                         scope.launch {
                             try {
@@ -248,12 +269,16 @@ fun ProfilePickerOverlay(
     bypassStatus: BypassChargingStatus = BypassChargingStatus(),
     thermalStatus: ThermalGuardStatus = ThermalGuardStatus(),
     maxBatteryTempC: Float = 40f,
+    overrideOemThermalCap: Boolean = false,
+    isOemThermalThrottling: Boolean = false,
+    oemThrottleLabel: String? = null,
     isBusy: Boolean,
     onSelectProfile: (Profile) -> Unit,
     onToggleHud: (Boolean) -> Unit,
     onToggleHudLayout: () -> Unit,
     onToggleBypassCharging: (Boolean) -> Unit = {},
     onToggleThermalGuard: (Boolean) -> Unit = {},
+    onToggleOverrideOemThermal: (Boolean) -> Unit = {},
     onApplyStock: () -> Unit,
     onOpenFullApp: () -> Unit,
     onDismiss: () -> Unit
@@ -588,6 +613,58 @@ fun ProfilePickerOverlay(
                             Switch(
                                 checked = thermalStatus.isEnabled,
                                 onCheckedChange = onToggleThermalGuard
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = when {
+                                        overrideOemThermalCap -> MaterialTheme.colorScheme.primary
+                                        isOemThermalThrottling -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Override OEM Thermal",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = when {
+                                            overrideOemThermalCap -> "Active • OEM caps cleared (die safety kept)"
+                                            isOemThermalThrottling -> {
+                                                val lbl = oemThrottleLabel?.let { " ($it)" }.orEmpty()
+                                                "OEM capping clocks$lbl"
+                                            }
+                                            else -> "Lift OEM cpu-cluster/gpu caps in games"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            overrideOemThermalCap -> MaterialTheme.colorScheme.primary
+                                            isOemThermalThrottling -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = overrideOemThermalCap,
+                                onCheckedChange = onToggleOverrideOemThermal
                             )
                         }
                     }

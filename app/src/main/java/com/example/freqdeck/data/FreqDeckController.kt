@@ -204,7 +204,7 @@ class FreqDeckController private constructor(context: Context) {
                     baseProfile = profileRepository.activeProfile.value,
                     topology = topology
                 )
-                if (loadedSettings.batteryThermalGuardEnabled) {
+                if (loadedSettings.batteryThermalGuardEnabled || loadedSettings.overrideOemThermalCap) {
                     runCatching { FloatingOverlayService.start(appContext) }
                 }
 
@@ -248,7 +248,12 @@ class FreqDeckController private constructor(context: Context) {
             _isApplyingProfile.value = true
             try {
                 val topology = ensureInitialized()
-                val result = currentBackend.applyProfile(profile, topology)
+                val overrideOem = overlaySettingsRepository.settings.value.overrideOemThermalCap
+                val result = currentBackend.applyProfile(
+                    profile = profile,
+                    topology = topology,
+                    overrideOemThermalCap = overrideOem
+                )
                 if (_backendType.value == BackendType.ROOT) {
                     val hasRoot = result.success || result.actualCpuMaxFreqsKhz.isNotEmpty()
                     _isRootGranted.value = hasRoot
@@ -343,9 +348,78 @@ class FreqDeckController private constructor(context: Context) {
             if (wasThrottling && active != null) {
                 runCatching { applyProfile(active) }
             }
-            val s = overlaySettingsRepository.settings.value
-            if (!s.overlayEnabled && !s.hudEnabled && !s.perAppAutoSwitchEnabled) {
+            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
                 FloatingOverlayService.stop(appContext)
+            }
+        }
+    }
+
+    suspend fun setOverrideOemThermalCap(enabled: Boolean): ApplyResult? {
+        overlaySettingsRepository.setOverrideOemThermalCap(enabled)
+        val topology = ensureInitialized()
+        val active = profileRepository.activeProfile.value
+
+        return if (enabled) {
+            runCatching { FloatingOverlayService.start(appContext) }
+            val result = if (active != null && !active.isStock) {
+                applyProfile(active)
+            } else {
+                currentBackend.enforceOemThermalOverride(topology, lockNodes = false)
+                refreshLiveState()
+                null
+            }
+            result
+        } else {
+            currentBackend.restoreOemThermalDefaults(topology)
+            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
+                FloatingOverlayService.stop(appContext)
+            }
+            refreshLiveState()
+            null
+        }
+    }
+
+    /**
+     * Periodic check called by [FloatingOverlayService] while [OverlaySettings.overrideOemThermalCap]
+     * is enabled. If the OEM thermal daemon re-wrote a non-zero state into userspace cooling devices
+     * (`cpu-cluster*` / `gpu`) or GPU `thermal_pwrlevel`, immediately clears it and re-asserts
+     * the active (or Thermal-Guard-scaled) profile clocks.
+     */
+    suspend fun enforceOemThermalOverrideTick() {
+        val settings = overlaySettingsRepository.settings.value
+        if (!settings.overrideOemThermalCap) return
+        val active = profileRepository.activeProfile.value ?: return
+        if (active.isStock) return
+
+        val topology = _deviceTopology.value ?: return
+        val cleared = currentBackend.enforceOemThermalOverride(
+            topology = topology,
+            lockNodes = active.lockSysfsNodes
+        )
+        if (cleared) {
+            val effectiveProfile = if (settings.batteryThermalGuardEnabled &&
+                thermalGuardGovernor.currentLevel() > 0
+            ) {
+                thermalGuardGovernor.buildEffectiveProfile(active, topology)
+            } else {
+                active
+            }
+            applyMutex.withLock {
+                val result = currentBackend.applyProfile(
+                    profile = effectiveProfile,
+                    topology = topology,
+                    overrideOemThermalCap = true
+                )
+                _liveState.value?.let { prev ->
+                    _liveState.value = prev.copy(
+                        cpuMaxFreqsKhz = if (result.actualCpuMaxFreqsKhz.isNotEmpty()) {
+                            result.actualCpuMaxFreqsKhz
+                        } else {
+                            prev.cpuMaxFreqsKhz
+                        },
+                        gpuMaxFreqHz = result.actualGpuMaxFreqHz ?: prev.gpuMaxFreqHz
+                    )
+                }
             }
         }
     }
@@ -404,7 +478,11 @@ class FreqDeckController private constructor(context: Context) {
                 level = decision.newLevel
             )
             applyMutex.withLock {
-                val result = currentBackend.applyProfile(effectiveProfile, topology)
+                val result = currentBackend.applyProfile(
+                    profile = effectiveProfile,
+                    topology = topology,
+                    overrideOemThermalCap = settings.overrideOemThermalCap
+                )
                 _liveState.value?.let { prev ->
                     _liveState.value = prev.copy(
                         cpuMaxFreqsKhz = if (result.actualCpuMaxFreqsKhz.isNotEmpty()) {
@@ -428,7 +506,8 @@ class FreqDeckController private constructor(context: Context) {
         _bypassChargingStatus.value = status
         overlaySettingsRepository.setBypassChargingEnabled(status.isEnabled)
         backgroundScope.launch {
-            kotlinx.coroutines.delay(500L)
+            kotlinx.coroutines.delay(1000L)
+            refreshBypassChargingStatus()
             refreshLiveState()
         }
         return status
@@ -455,8 +534,7 @@ class FreqDeckController private constructor(context: Context) {
             FloatingOverlayService.start(appContext)
         } else {
             overlaySettingsRepository.setHudEnabled(false)
-            val s = overlaySettingsRepository.settings.value
-            if (!s.overlayEnabled && !s.perAppAutoSwitchEnabled && !s.batteryThermalGuardEnabled) {
+            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
                 FloatingOverlayService.stop(appContext)
             }
         }

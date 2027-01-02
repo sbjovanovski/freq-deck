@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.freqdeck.data.model.ActiveCoolingThrottle
 import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.OverlaySettings
 import com.example.freqdeck.data.model.ThermalGuardStatus
@@ -45,9 +47,12 @@ fun BatteryThermalProtectionCard(
     bypassStatus: BypassChargingStatus,
     thermalStatus: ThermalGuardStatus,
     currentBatteryTempC: Float?,
+    activeCoolingThrottles: List<ActiveCoolingThrottle> = emptyList(),
+    isOemThermalThrottling: Boolean = false,
     onSetBypassChargingEnabled: (Boolean) -> Unit,
     onSetBatteryThermalGuardEnabled: (Boolean) -> Unit,
     onSetMaxBatteryTempC: (Float) -> Unit,
+    onSetOverrideOemThermalCap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val targetTemp = settings.maxBatteryTempC.roundToInt().toFloat()
@@ -278,6 +283,96 @@ fun BatteryThermalProtectionCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 4. Override OEM Thermal Cap Toggle
+            val oemThrottleSummary = activeCoolingThrottles
+                .filter { it.isOemUserspace && it.curState > 0 }
+                .joinToString(", ") { "${it.type} ${it.curState}/${it.maxState}" }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = when {
+                            settings.overrideOemThermalCap -> MaterialTheme.colorScheme.primary
+                            isOemThermalThrottling -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Override OEM Thermal Cap",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (settings.overrideOemThermalCap) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (isOemThermalThrottling) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "CAPPING",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = when {
+                                settings.overrideOemThermalCap ->
+                                    "Clears OEM cpu-cluster/gpu caps • Kernel die safety stays active"
+                                oemThrottleSummary.isNotEmpty() ->
+                                    "OEM daemon clamping clocks ($oemThrottleSummary) — enable to lift ceiling"
+                                isOemThermalThrottling ->
+                                    "OEM GPU thermal_pwrlevel capping clocks — enable to lift ceiling"
+                                else ->
+                                    "Prevents OEM daemon from clamping clocks below your profile (keeps kernel die safety)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (!settings.overrideOemThermalCap && isOemThermalThrottling) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = settings.overrideOemThermalCap,
+                    onCheckedChange = onSetOverrideOemThermalCap
+                )
+            }
         }
     }
 }

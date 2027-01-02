@@ -157,4 +157,22 @@ class OverlaySettingsRepositoryTest {
         repository.toggleManagedAppPackage("com.game.one")
         assertEquals(setOf("com.game.two"), repository.settings.value.managedAppPackages)
     }
+
+    @Test
+    fun overrideOemThermalCap_persistsAndKeepsBackgroundServiceActive() {
+        assertFalse(repository.settings.value.overrideOemThermalCap)
+        assertFalse(repository.settings.value.needsBackgroundService)
+
+        repository.setOverrideOemThermalCap(true)
+        assertTrue(repository.settings.value.overrideOemThermalCap)
+        assertTrue(repository.settings.value.needsBackgroundService)
+
+        val reloaded = OverlaySettingsRepository(storageDir).settings.value
+        assertTrue(reloaded.overrideOemThermalCap)
+        assertTrue(reloaded.needsBackgroundService)
+
+        repository.setOverrideOemThermalCap(false)
+        assertFalse(repository.settings.value.overrideOemThermalCap)
+        assertFalse(repository.settings.value.needsBackgroundService)
+    }
 }

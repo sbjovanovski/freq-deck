@@ -106,6 +106,7 @@ class FloatingOverlayService : Service() {
     private var foregroundFilterJob: Job? = null
     private var perAppWatcherJob: Job? = null
     private var thermalGuardJob: Job? = null
+    private var oemThermalOverrideJob: Job? = null
     private var hudPollingJob: Job? = null
 
     private var currentSettings: OverlaySettings = OverlaySettings()
@@ -134,6 +135,7 @@ class FloatingOverlayService : Service() {
                 controller.overlaySettingsRepository.setHudEnabled(false)
                 controller.overlaySettingsRepository.setPerAppAutoSwitchEnabled(false)
                 controller.overlaySettingsRepository.setBatteryThermalGuardEnabled(false)
+                controller.overlaySettingsRepository.setOverrideOemThermalCap(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -148,7 +150,7 @@ class FloatingOverlayService : Service() {
         if (needsOverlayWindow && !OverlayPermissionHelper.canDrawOverlays(this)) {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
             controller.overlaySettingsRepository.setHudEnabled(false)
-            if (!settings.perAppAutoSwitchEnabled && !settings.batteryThermalGuardEnabled) {
+            if (!controller.overlaySettings.value.needsBackgroundService) {
                 Toast.makeText(
                     applicationContext,
                     "Overlay permission required for floating switcher / HUD",
@@ -160,11 +162,7 @@ class FloatingOverlayService : Service() {
         }
 
         val refreshedSettings = controller.overlaySettings.value
-        if (!refreshedSettings.overlayEnabled &&
-            !refreshedSettings.hudEnabled &&
-            !refreshedSettings.perAppAutoSwitchEnabled &&
-            !refreshedSettings.batteryThermalGuardEnabled
-        ) {
+        if (!refreshedSettings.needsBackgroundService) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -227,6 +225,7 @@ class FloatingOverlayService : Service() {
         foregroundFilterJob?.cancel()
         perAppWatcherJob?.cancel()
         thermalGuardJob?.cancel()
+        oemThermalOverrideJob?.cancel()
         hudPollingJob?.cancel()
         snapAnimator?.cancel()
         detachBubble()
@@ -293,6 +292,7 @@ class FloatingOverlayService : Service() {
             if (settings.hudEnabled) add("HUD")
             if (settings.perAppAutoSwitchEnabled) add("Auto-Profile")
             if (settings.batteryThermalGuardEnabled) add("Thermal ≤${settings.maxBatteryTempC.toInt()}°C")
+            if (settings.overrideOemThermalCap) add("OEM Uncap")
             if (currentBypassStatus.isEnabled) add("Bypass")
         }.joinToString(" + ").ifEmpty { "Overlay" }
 
@@ -338,11 +338,7 @@ class FloatingOverlayService : Service() {
                 currentBypassStatus = bypassStatus
                 Triple(settings, activeProfile, liveState)
             }.collect { (settings, activeProfile, liveState) ->
-                if (!settings.overlayEnabled &&
-                    !settings.hudEnabled &&
-                    !settings.perAppAutoSwitchEnabled &&
-                    !settings.batteryThermalGuardEnabled
-                ) {
+                if (!settings.needsBackgroundService) {
                     stopSelf()
                     return@collect
                 }
@@ -422,6 +418,13 @@ class FloatingOverlayService : Service() {
             thermalGuardJob?.cancel()
             thermalGuardJob = null
         }
+
+        if (settings.overrideOemThermalCap) {
+            ensureOemThermalOverrideLoopRunning()
+        } else {
+            oemThermalOverrideJob?.cancel()
+            oemThermalOverrideJob = null
+        }
     }
 
     private fun ensureThermalGuardLoopRunning() {
@@ -429,6 +432,16 @@ class FloatingOverlayService : Service() {
         thermalGuardJob = serviceScope.launch {
             while (isActive && currentSettings.batteryThermalGuardEnabled) {
                 runCatching { controller.evaluateThermalGuardTick() }
+                delay(THERMAL_GUARD_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun ensureOemThermalOverrideLoopRunning() {
+        if (oemThermalOverrideJob?.isActive == true) return
+        oemThermalOverrideJob = serviceScope.launch {
+            while (isActive && currentSettings.overrideOemThermalCap) {
+                runCatching { controller.enforceOemThermalOverrideTick() }
                 delay(THERMAL_GUARD_POLL_INTERVAL_MS)
             }
         }

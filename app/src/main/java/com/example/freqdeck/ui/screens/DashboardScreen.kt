@@ -91,7 +91,8 @@ fun DashboardScreen(
     onRefreshTopology: () -> Unit,
     onSetBatteryThermalGuardEnabled: (Boolean) -> Unit = {},
     onSetMaxBatteryTempC: (Float) -> Unit = {},
-    onSetBypassChargingEnabled: (Boolean) -> Unit = {}
+    onSetBypassChargingEnabled: (Boolean) -> Unit = {},
+    onSetOverrideOemThermalCap: (Boolean) -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -366,39 +367,59 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            if (active?.isStock == true) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(8.dp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (state.liveState?.isOemThermalThrottling == true &&
+                                    !state.overlaySettings.overrideOemThermalCap
                                 ) {
-                                    Text(
-                                        text = "STOCK",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            } else if (active?.lockSysfsNodes == true) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = RoundedCornerShape(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "LOCKED",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            text = "OEM THROTTLED",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
+                                    }
+                                }
+                                if (active?.isStock == true) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "STOCK",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else if (active?.lockSysfsNodes == true) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "LOCKED",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -506,9 +527,12 @@ fun DashboardScreen(
                     bypassStatus = state.bypassChargingStatus,
                     thermalStatus = state.thermalGuardStatus,
                     currentBatteryTempC = state.liveState?.batteryTempC,
+                    activeCoolingThrottles = state.liveState?.activeCoolingThrottles.orEmpty(),
+                    isOemThermalThrottling = state.liveState?.isOemThermalThrottling == true,
                     onSetBypassChargingEnabled = onSetBypassChargingEnabled,
                     onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
-                    onSetMaxBatteryTempC = onSetMaxBatteryTempC
+                    onSetMaxBatteryTempC = onSetMaxBatteryTempC,
+                    onSetOverrideOemThermalCap = onSetOverrideOemThermalCap
                 )
             }
 
