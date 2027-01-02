@@ -35,10 +35,16 @@ data class OverlaySettings(
     val hudOpacity: Float = DEFAULT_HUD_OPACITY,
     val hudTouchThrough: Boolean = false,
     val hudLayoutMode: HudLayoutMode = HudLayoutMode.VERTICAL,
+    val hudShowFps: Boolean = true,
+    val hudShowCpu: Boolean = true,
+    val hudShowGpu: Boolean = true,
+    val hudShowBattery: Boolean = true,
+    val hudShowPower: Boolean = true,
+    val hudShowRam: Boolean = true,
     val batteryThermalGuardEnabled: Boolean = false,
     val maxBatteryTempC: Float = DEFAULT_MAX_BATTERY_TEMP_C,
     val bypassChargingEnabled: Boolean = false,
-    val overrideOemThermalCap: Boolean = false,
+    val overrideOemThermalCap: Boolean = true,
     val lastBubbleX: Int = 24,
     val lastBubbleY: Int = 320,
     val lastHudX: Int = 24,
@@ -48,8 +54,13 @@ data class OverlaySettings(
         get() = overlayEnabled ||
             hudEnabled ||
             perAppAutoSwitchEnabled ||
-            batteryThermalGuardEnabled ||
-            overrideOemThermalCap
+            batteryThermalGuardEnabled
+
+    fun needsBackgroundServiceFor(
+        isRootBackend: Boolean,
+        isNonStockProfileActive: Boolean
+    ): Boolean = needsBackgroundService ||
+        (overrideOemThermalCap && isRootBackend && isNonStockProfileActive)
 
     companion object {
         const val MIN_BUBBLE_SIZE_DP = 40

@@ -5,6 +5,8 @@ import com.example.freqdeck.data.backend.MockSysfsBackend
 import com.example.freqdeck.data.backend.MockTopologyType
 import com.example.freqdeck.data.backend.RootSysfsBackend
 import com.example.freqdeck.data.backend.SysfsBackend
+import com.example.freqdeck.data.backup.ImportedConfigResult
+import com.example.freqdeck.data.backup.ProfileBackupManager
 import com.example.freqdeck.data.model.ApplyResult
 import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.DeviceTopology
@@ -179,6 +181,14 @@ class FreqDeckController private constructor(context: Context) {
                     }
                 }
 
+                // One-time migration: enable Override OEM Thermal Cap by default for upgraded installs
+                if (!prefs.getBoolean(KEY_MIGRATED_DEFAULT_OEM_THERMAL_OVERRIDE, false)) {
+                    if (!overlaySettingsRepository.settings.value.overrideOemThermalCap) {
+                        overlaySettingsRepository.setOverrideOemThermalCap(true)
+                    }
+                    prefs.edit().putBoolean(KEY_MIGRATED_DEFAULT_OEM_THERMAL_OVERRIDE, true).apply()
+                }
+
                 // Seed default cycle subset if unset so 1-tap cycling works out-of-the-box
                 val currentOverlay = overlaySettingsRepository.settings.value
                 if (currentOverlay.cycleProfileIds.isEmpty()) {
@@ -204,7 +214,11 @@ class FreqDeckController private constructor(context: Context) {
                     baseProfile = profileRepository.activeProfile.value,
                     topology = topology
                 )
-                if (loadedSettings.batteryThermalGuardEnabled || loadedSettings.overrideOemThermalCap) {
+                if (loadedSettings.batteryThermalGuardEnabled ||
+                    (loadedSettings.overrideOemThermalCap &&
+                        type == BackendType.ROOT &&
+                        profileRepository.activeProfile.value?.isStock == false)
+                ) {
                     runCatching { FloatingOverlayService.start(appContext) }
                 }
 
@@ -286,6 +300,12 @@ class FreqDeckController private constructor(context: Context) {
                     )
                 }
                 ClockForgeTileService.requestTileUpdate(appContext)
+                if (curSettings.overrideOemThermalCap &&
+                    _backendType.value == BackendType.ROOT &&
+                    !profile.isStock
+                ) {
+                    runCatching { FloatingOverlayService.start(appContext) }
+                }
                 backgroundScope.launch {
                     refreshLiveState()
                     // Re-assert display refresh rate after ProfilePickerActivity / window transitions finish
@@ -348,10 +368,18 @@ class FreqDeckController private constructor(context: Context) {
             if (wasThrottling && active != null) {
                 runCatching { applyProfile(active) }
             }
-            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
+            if (!needsActiveBackgroundService()) {
                 FloatingOverlayService.stop(appContext)
             }
         }
+    }
+
+    fun needsActiveBackgroundService(): Boolean {
+        val settings = overlaySettingsRepository.settings.value
+        return settings.needsBackgroundServiceFor(
+            isRootBackend = _backendType.value == BackendType.ROOT,
+            isNonStockProfileActive = profileRepository.activeProfile.value?.isStock == false
+        )
     }
 
     suspend fun setOverrideOemThermalCap(enabled: Boolean): ApplyResult? {
@@ -360,7 +388,9 @@ class FreqDeckController private constructor(context: Context) {
         val active = profileRepository.activeProfile.value
 
         return if (enabled) {
-            runCatching { FloatingOverlayService.start(appContext) }
+            if (_backendType.value == BackendType.ROOT && active?.isStock == false) {
+                runCatching { FloatingOverlayService.start(appContext) }
+            }
             val result = if (active != null && !active.isStock) {
                 applyProfile(active)
             } else {
@@ -371,7 +401,7 @@ class FreqDeckController private constructor(context: Context) {
             result
         } else {
             currentBackend.restoreOemThermalDefaults(topology)
-            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
+            if (!needsActiveBackgroundService()) {
                 FloatingOverlayService.stop(appContext)
             }
             refreshLiveState()
@@ -534,7 +564,7 @@ class FreqDeckController private constructor(context: Context) {
             FloatingOverlayService.start(appContext)
         } else {
             overlaySettingsRepository.setHudEnabled(false)
-            if (!overlaySettingsRepository.settings.value.needsBackgroundService) {
+            if (!needsActiveBackgroundService()) {
                 FloatingOverlayService.stop(appContext)
             }
         }
@@ -591,11 +621,70 @@ class FreqDeckController private constructor(context: Context) {
         ClockForgeTileService.requestTileUpdate(appContext)
     }
 
+    fun exportProfilesJson(profilesToExport: List<Profile> = profileRepository.profiles.value): String {
+        val includeAppRules = profilesToExport.size > 1
+        return ProfileBackupManager.exportToJson(
+            profiles = profilesToExport,
+            topology = _deviceTopology.value,
+            overlaySettings = overlaySettingsRepository.settings.value,
+            includeAppRules = includeAppRules
+        )
+    }
+
+    fun exportProfilesZip(profilesToExport: List<Profile> = profileRepository.profiles.value): ByteArray {
+        val includeAppRules = profilesToExport.size > 1
+        return ProfileBackupManager.exportToZipBytes(
+            profiles = profilesToExport,
+            topology = _deviceTopology.value,
+            overlaySettings = overlaySettingsRepository.settings.value,
+            includeAppRules = includeAppRules
+        )
+    }
+
+    suspend fun importProfilesFromBytes(bytes: ByteArray): ImportedConfigResult {
+        val topology = ensureInitialized()
+        val imported = ProfileBackupManager.importFromBytes(bytes = bytes, targetTopology = topology)
+        imported.profiles.forEach { profile ->
+            profileRepository.saveProfile(profile)
+        }
+
+        val validIds = profileRepository.profiles.value.map { it.id }.toSet()
+        if (imported.perAppProfileRules.isNotEmpty() ||
+            imported.cycleProfileIds.isNotEmpty() ||
+            imported.perAppDefaultProfileId != null
+        ) {
+            overlaySettingsRepository.updateSettings { current ->
+                val mergedRules = current.perAppProfileRules.toMutableMap()
+                imported.perAppProfileRules
+                    .filterValues { it in validIds }
+                    .forEach { (pkg, id) -> mergedRules[pkg] = id }
+
+                val mergedCycle = imported.cycleProfileIds
+                    .filter { it in validIds }
+                    .ifEmpty { current.cycleProfileIds }
+
+                val mergedDefault = imported.perAppDefaultProfileId
+                    ?.takeIf { it in validIds }
+                    ?: current.perAppDefaultProfileId
+
+                current.copy(
+                    perAppProfileRules = mergedRules,
+                    perAppDefaultProfileId = mergedDefault,
+                    cycleProfileIds = mergedCycle
+                )
+            }
+        }
+
+        ClockForgeTileService.requestTileUpdate(appContext)
+        return imported
+    }
+
     companion object {
         private const val PREFS_NAME = "freqdeck_runtime_prefs"
         private const val KEY_BACKEND_TYPE = "backend_type"
         private const val KEY_MOCK_TOPOLOGY = "mock_topology"
         private const val KEY_MIGRATED_DEFAULT_LOCK_SYSFS = "migrated_default_lock_sysfs_v1"
+        private const val KEY_MIGRATED_DEFAULT_OEM_THERMAL_OVERRIDE = "migrated_default_oem_thermal_override_v1"
         private val DEFAULT_CYCLE_IDS = setOf("preset_balanced", "preset_low", "preset_ultra_low")
 
         @Volatile

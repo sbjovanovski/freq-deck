@@ -1,6 +1,7 @@
 package com.example.freqdeck.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.freqdeck.BuildConfig
@@ -294,7 +295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(toastMessage = "Floating switcher enabled") }
         } else {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
-            if (!controller.overlaySettings.value.needsBackgroundService) {
+            if (!controller.needsActiveBackgroundService()) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Floating switcher stopped") }
@@ -314,7 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching enabled") }
             }
         } else {
-            if (!controller.overlaySettings.value.needsBackgroundService) {
+            if (!controller.needsActiveBackgroundService()) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching disabled") }
@@ -404,6 +405,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHudLayoutMode(mode: HudLayoutMode) {
         controller.overlaySettingsRepository.setHudLayoutMode(mode)
+    }
+
+    fun setHudShowFps(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowFps(show)
+    }
+
+    fun setHudShowCpu(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowCpu(show)
+    }
+
+    fun setHudShowGpu(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowGpu(show)
+    }
+
+    fun setHudShowBattery(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowBattery(show)
+    }
+
+    fun setHudShowPower(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowPower(show)
+    }
+
+    fun setHudShowRam(show: Boolean) {
+        controller.overlaySettingsRepository.setHudShowRam(show)
+    }
+
+    // --- Profile Backup / Restore (JSON & ZIP) ---
+
+    fun exportProfilesToUri(
+        uri: Uri,
+        asZip: Boolean,
+        singleProfile: Profile? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val targets = if (singleProfile != null) {
+                    listOf(singleProfile)
+                } else {
+                    controller.profiles.value
+                }
+                require(targets.isNotEmpty()) { "No profiles available to export." }
+                val bytes = if (asZip) {
+                    controller.exportProfilesZip(targets)
+                } else {
+                    controller.exportProfilesJson(targets).toByteArray(Charsets.UTF_8)
+                }
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw IllegalStateException("Unable to open destination file.")
+
+                val label = if (singleProfile != null) {
+                    "Exported '${singleProfile.name}'"
+                } else {
+                    "Exported ${targets.size} profiles"
+                }
+                val ext = if (asZip) "ZIP" else "JSON"
+                "$label ($ext)"
+            }.onSuccess { msg ->
+                _uiState.update { it.copy(toastMessage = msg) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(toastMessage = "Export failed: ${err.localizedMessage ?: "Unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun importProfilesFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Unable to read selected file.")
+                controller.importProfilesFromBytes(bytes)
+            }.onSuccess { imported ->
+                val count = imported.profiles.size
+                val plural = if (count == 1) "profile" else "profiles"
+                val formatLabel = if (imported.fromZip) "ZIP" else "JSON"
+                val adaptNote = if (imported.adaptedForDifferentDevice && imported.sourceSocModel != null) {
+                    " (adapted from ${imported.sourceSocModel})"
+                } else {
+                    ""
+                }
+                _uiState.update {
+                    it.copy(toastMessage = "Imported $count $plural from $formatLabel$adaptNote")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(toastMessage = "Import failed: ${err.localizedMessage ?: "Invalid config file"}")
+                }
+            }
+        }
     }
 
     fun recordBenchmarkResult(result: BenchmarkResult) {
