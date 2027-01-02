@@ -190,6 +190,30 @@ class OverlaySettingsRepository(private val storageDir: File) {
         updateSettings { it.copy(overrideOemThermalCap = enabled) }
     }
 
+    fun setHudShowFps(show: Boolean) {
+        updateSettings { it.copy(hudShowFps = show) }
+    }
+
+    fun setHudShowCpu(show: Boolean) {
+        updateSettings { it.copy(hudShowCpu = show) }
+    }
+
+    fun setHudShowGpu(show: Boolean) {
+        updateSettings { it.copy(hudShowGpu = show) }
+    }
+
+    fun setHudShowBattery(show: Boolean) {
+        updateSettings { it.copy(hudShowBattery = show) }
+    }
+
+    fun setHudShowPower(show: Boolean) {
+        updateSettings { it.copy(hudShowPower = show) }
+    }
+
+    fun setHudShowRam(show: Boolean) {
+        updateSettings { it.copy(hudShowRam = show) }
+    }
+
     fun updateBubblePosition(x: Int, y: Int) {
         updateSettings { it.copy(lastBubbleX = x, lastBubbleY = y) }
     }

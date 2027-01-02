@@ -1,6 +1,7 @@
 package com.example.freqdeck
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -97,6 +98,12 @@ class MainActivity : ComponentActivity() {
                     onSetHudOpacity = viewModel::setHudOpacity,
                     onSetHudTouchThrough = viewModel::setHudTouchThrough,
                     onSetHudLayoutMode = viewModel::setHudLayoutMode,
+                    onSetHudShowFps = viewModel::setHudShowFps,
+                    onSetHudShowCpu = viewModel::setHudShowCpu,
+                    onSetHudShowGpu = viewModel::setHudShowGpu,
+                    onSetHudShowBattery = viewModel::setHudShowBattery,
+                    onSetHudShowPower = viewModel::setHudShowPower,
+                    onSetHudShowRam = viewModel::setHudShowRam,
                     onSetPerAppAutoSwitchEnabled = viewModel::setPerAppAutoSwitchEnabled,
                     onSetAppProfileRule = viewModel::setAppProfileRule,
                     onSetPerAppDefaultProfileId = viewModel::setPerAppDefaultProfileId,
@@ -104,6 +111,8 @@ class MainActivity : ComponentActivity() {
                     onSetMaxBatteryTempC = viewModel::setMaxBatteryTempC,
                     onSetBypassChargingEnabled = viewModel::setBypassChargingEnabled,
                     onSetOverrideOemThermalCap = viewModel::setOverrideOemThermalCap,
+                    onExportProfiles = viewModel::exportProfilesToUri,
+                    onImportProfiles = viewModel::importProfilesFromUri,
                     onSetApplyOnBootEnabled = viewModel::setApplyOnBootEnabled,
                     onSetBootProfileId = viewModel::setBootProfileId,
                     onSetAutoStartOverlayOnBoot = viewModel::setAutoStartOverlayOnBoot,
@@ -148,6 +157,12 @@ fun MainAppContent(
     onSetHudOpacity: (Float) -> Unit,
     onSetHudTouchThrough: (Boolean) -> Unit,
     onSetHudLayoutMode: (HudLayoutMode) -> Unit,
+    onSetHudShowFps: (Boolean) -> Unit,
+    onSetHudShowCpu: (Boolean) -> Unit,
+    onSetHudShowGpu: (Boolean) -> Unit,
+    onSetHudShowBattery: (Boolean) -> Unit,
+    onSetHudShowPower: (Boolean) -> Unit,
+    onSetHudShowRam: (Boolean) -> Unit,
     onSetPerAppAutoSwitchEnabled: (Boolean) -> Unit,
     onSetAppProfileRule: (String, String?) -> Unit,
     onSetPerAppDefaultProfileId: (String?) -> Unit,
@@ -155,6 +170,8 @@ fun MainAppContent(
     onSetMaxBatteryTempC: (Float) -> Unit,
     onSetBypassChargingEnabled: (Boolean) -> Unit,
     onSetOverrideOemThermalCap: (Boolean) -> Unit,
+    onExportProfiles: (Uri, Boolean, Profile?) -> Unit,
+    onImportProfiles: (Uri) -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
     onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
@@ -227,7 +244,9 @@ fun MainAppContent(
                             showProfileEditor = true
                         },
                         onDeleteProfile = onDeleteProfile,
-                        onGeneratePresets = onGeneratePresets
+                        onGeneratePresets = onGeneratePresets,
+                        onExportProfiles = onExportProfiles,
+                        onImportProfiles = onImportProfiles
                     )
                 }
                 AppScreen.OVERLAY_SETTINGS -> {
@@ -248,6 +267,12 @@ fun MainAppContent(
                         onSetHudOpacity = onSetHudOpacity,
                         onSetHudTouchThrough = onSetHudTouchThrough,
                         onSetHudLayoutMode = onSetHudLayoutMode,
+                        onSetHudShowFps = onSetHudShowFps,
+                        onSetHudShowCpu = onSetHudShowCpu,
+                        onSetHudShowGpu = onSetHudShowGpu,
+                        onSetHudShowBattery = onSetHudShowBattery,
+                        onSetHudShowPower = onSetHudShowPower,
+                        onSetHudShowRam = onSetHudShowRam,
                         onSetTapActionMode = onSetTapActionMode,
                         onToggleCycleProfileId = onToggleCycleProfileId,
                         onSetOnlyShowInManagedApps = onSetOnlyShowInManagedApps,
@@ -267,10 +292,13 @@ fun MainAppContent(
                         onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
                         onSetMaxBatteryTempC = onSetMaxBatteryTempC,
                         onSetBypassChargingEnabled = onSetBypassChargingEnabled,
+                        onSetOverrideOemThermalCap = onSetOverrideOemThermalCap,
                         onLoadInstalledApps = onLoadInstalledApps,
                         onSetApplyOnBootEnabled = onSetApplyOnBootEnabled,
                         onSetBootProfileId = onSetBootProfileId,
                         onSetAutoStartOverlayOnBoot = onSetAutoStartOverlayOnBoot,
+                        onExportProfiles = { uri, asZip -> onExportProfiles(uri, asZip, null) },
+                        onImportProfiles = onImportProfiles,
                         onCheckForUpdates = onCheckForUpdates,
                         onShowMessage = onShowMessage
                     )
@@ -381,6 +409,12 @@ fun MainAppContentPreview() {
             onSetHudOpacity = {},
             onSetHudTouchThrough = {},
             onSetHudLayoutMode = {},
+            onSetHudShowFps = {},
+            onSetHudShowCpu = {},
+            onSetHudShowGpu = {},
+            onSetHudShowBattery = {},
+            onSetHudShowPower = {},
+            onSetHudShowRam = {},
             onSetPerAppAutoSwitchEnabled = {},
             onSetAppProfileRule = { _, _ -> },
             onSetPerAppDefaultProfileId = {},
@@ -388,6 +422,8 @@ fun MainAppContentPreview() {
             onSetMaxBatteryTempC = {},
             onSetBypassChargingEnabled = {},
             onSetOverrideOemThermalCap = {},
+            onExportProfiles = { _, _, _ -> },
+            onImportProfiles = {},
             onSetApplyOnBootEnabled = {},
             onSetBootProfileId = {},
             onSetAutoStartOverlayOnBoot = {},

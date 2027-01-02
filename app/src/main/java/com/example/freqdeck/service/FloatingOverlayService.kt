@@ -150,7 +150,7 @@ class FloatingOverlayService : Service() {
         if (needsOverlayWindow && !OverlayPermissionHelper.canDrawOverlays(this)) {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
             controller.overlaySettingsRepository.setHudEnabled(false)
-            if (!controller.overlaySettings.value.needsBackgroundService) {
+            if (!controller.needsActiveBackgroundService()) {
                 Toast.makeText(
                     applicationContext,
                     "Overlay permission required for floating switcher / HUD",
@@ -161,8 +161,7 @@ class FloatingOverlayService : Service() {
             }
         }
 
-        val refreshedSettings = controller.overlaySettings.value
-        if (!refreshedSettings.needsBackgroundService) {
+        if (!controller.needsActiveBackgroundService()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -177,7 +176,11 @@ class FloatingOverlayService : Service() {
             }
         }
 
-        syncOverlaysForSettings(refreshedSettings, controller.activeProfile.value, controller.liveState.value)
+        syncOverlaysForSettings(
+            controller.overlaySettings.value,
+            controller.activeProfile.value,
+            controller.liveState.value
+        )
         return START_STICKY
     }
 
@@ -338,7 +341,7 @@ class FloatingOverlayService : Service() {
                 currentBypassStatus = bypassStatus
                 Triple(settings, activeProfile, liveState)
             }.collect { (settings, activeProfile, liveState) ->
-                if (!settings.needsBackgroundService) {
+                if (!controller.needsActiveBackgroundService()) {
                     stopSelf()
                     return@collect
                 }
@@ -1089,39 +1092,51 @@ class FloatingOverlayService : Service() {
             if (currentThermalStatus.isActivelyThrottling) {
                 sb.appendStyled(" T${currentThermalStatus.clockScalePercent}%", MSI_FPS_LABEL, bold = true)
             }
-            appendSep()
-            sb.appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
-            sb.appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
-            sb.appendStyled(frameMsStr, MSI_VALUE_LIGHT)
-            if (currentBypassStatus.isEnabled) {
+            if (settings.hudShowFps) {
                 appendSep()
-                sb.appendStyled("BYP", MSI_CPU_LABEL, bold = true)
-            } else if (powerValStr != null) {
-                appendSep()
-                sb.appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
-                sb.appendStyled(powerValStr, powerColor)
+                sb.appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
+                sb.appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
+                sb.appendStyled(frameMsStr, MSI_VALUE_LIGHT)
             }
-            appendSep()
-            sb.appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
-            sb.appendStyled("$gpuTempStr $gpuPct $gpuCompactClock", MSI_GPU_VALUE)
-            appendSep()
-            sb.appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
-            sb.appendStyled("$cpuTempStr $cpuPct", MSI_CPU_VALUE)
-            appendSep()
-            sb.appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
-            sb.appendStyled(socTempStr, MSI_SOC_VALUE)
-            appendSep()
-            sb.appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
-            sb.appendStyled(ramCompactBar, MSI_RAM_VALUE)
-            appendSep()
-            sb.appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
-            sb.appendStyled("$battPctStr$battTempStr", MSI_PWR_VALUE)
+            if (settings.hudShowPower) {
+                if (currentBypassStatus.isEnabled) {
+                    appendSep()
+                    sb.appendStyled("BYP", MSI_CPU_LABEL, bold = true)
+                } else if (powerValStr != null) {
+                    appendSep()
+                    sb.appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
+                    sb.appendStyled(powerValStr, powerColor)
+                }
+            }
+            if (settings.hudShowGpu) {
+                appendSep()
+                sb.appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
+                sb.appendStyled("$gpuTempStr $gpuPct $gpuCompactClock", MSI_GPU_VALUE)
+            }
+            if (settings.hudShowCpu) {
+                appendSep()
+                sb.appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
+                sb.appendStyled("$cpuTempStr $cpuPct", MSI_CPU_VALUE)
+                appendSep()
+                sb.appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
+                sb.appendStyled(socTempStr, MSI_SOC_VALUE)
+            }
+            if (settings.hudShowRam) {
+                appendSep()
+                sb.appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
+                sb.appendStyled(ramCompactBar, MSI_RAM_VALUE)
+            }
+            if (settings.hudShowBattery) {
+                appendSep()
+                sb.appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
+                sb.appendStyled("$battPctStr$battTempStr", MSI_PWR_VALUE)
+            }
 
             hudHorizontalText?.text = sb
 
             // Measure full bar width so WindowManager expands to fit every metric cleanly
             val (screenW, _) = getScreenDimensionsPx()
-            val maxAllowedW = (screenW - dpToPx(8)).coerceAtLeast(dpToPx(300))
+            val maxAllowedW = (screenW - dpToPx(8)).coerceAtLeast(dpToPx(140))
             container.measure(
                 View.MeasureSpec.makeMeasureSpec(maxAllowedW, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -1149,57 +1164,99 @@ class FloatingOverlayService : Service() {
             }
 
             // Header right: Bypass badge or Power / Charging readout
-            val powerHeader = SpannableStringBuilder().apply {
-                if (currentBypassStatus.isEnabled) {
-                    appendStyled("BYPASS", MSI_CPU_LABEL, bold = true)
-                } else if (powerValStr != null) {
-                    appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
-                    appendStyled(powerValStr, powerColor)
+            hudPowerText?.apply {
+                if (settings.hudShowPower) {
+                    visibility = View.VISIBLE
+                    val powerHeader = SpannableStringBuilder().apply {
+                        if (currentBypassStatus.isEnabled) {
+                            appendStyled("BYPASS", MSI_CPU_LABEL, bold = true)
+                        } else if (powerValStr != null) {
+                            appendStyled("$powerLabel ", MSI_PWR_LABEL, bold = true)
+                            appendStyled(powerValStr, powerColor)
+                        }
+                    }
+                    text = powerHeader
+                } else {
+                    visibility = View.GONE
                 }
             }
-            hudPowerText?.text = powerHeader
 
             // FPS + frametime ms directly under the profile name
-            val fpsLine = SpannableStringBuilder().apply {
-                appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
-                appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
-                appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+            hudFpsText?.apply {
+                if (settings.hudShowFps) {
+                    visibility = View.VISIBLE
+                    text = SpannableStringBuilder().apply {
+                        appendStyled("FPS ", MSI_FPS_LABEL, bold = true)
+                        appendStyled("$fpsNumStr ", MSI_FPS_VALUE, bold = true)
+                        appendStyled("($frameMsStr)", MSI_VALUE_LIGHT)
+                    }
+                } else {
+                    visibility = View.GONE
+                }
             }
-            hudFpsText?.text = fpsLine
 
             // GPU line (MSI Afterburner signature top metric in bold orange)
-            val gpuLine = SpannableStringBuilder().apply {
-                appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
-                appendStyled("$gpuTempStr  ", MSI_GPU_TEMP)
-                appendStyled("$gpuPct  ", MSI_GPU_VALUE)
-                appendStyled("$gpuCurStr$gpuCapStr", MSI_VALUE_LIGHT)
+            hudGpuText?.apply {
+                if (settings.hudShowGpu) {
+                    visibility = View.VISIBLE
+                    text = SpannableStringBuilder().apply {
+                        appendStyled("GPU ", MSI_GPU_LABEL, bold = true)
+                        appendStyled("$gpuTempStr  ", MSI_GPU_TEMP)
+                        appendStyled("$gpuPct  ", MSI_GPU_VALUE)
+                        appendStyled("$gpuCurStr$gpuCapStr", MSI_VALUE_LIGHT)
+                    }
+                } else {
+                    visibility = View.GONE
+                }
             }
-            hudGpuText?.text = gpuLine
 
             // CPU line (classic RTSS cyan-blue bold label)
-            val cpuLine = SpannableStringBuilder().apply {
-                appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
-                appendStyled("$cpuTempStr  ", MSI_CPU_TEMP)
-                appendStyled("$cpuPct  ", MSI_CPU_VALUE)
-                appendStyled(cpuClocks, MSI_VALUE_LIGHT)
+            hudCpuText?.apply {
+                if (settings.hudShowCpu) {
+                    visibility = View.VISIBLE
+                    text = SpannableStringBuilder().apply {
+                        appendStyled("CPU ", MSI_CPU_LABEL, bold = true)
+                        appendStyled("$cpuTempStr  ", MSI_CPU_TEMP)
+                        appendStyled("$cpuPct  ", MSI_CPU_VALUE)
+                        appendStyled(cpuClocks, MSI_VALUE_LIGHT)
+                    }
+                } else {
+                    visibility = View.GONE
+                }
             }
-            hudCpuText?.text = cpuLine
 
-            // BAT + SOC line (bold amber & violet labels)
-            val battSocLine = SpannableStringBuilder().apply {
-                appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
-                appendStyled("$battPctStr$battTempStr  ", MSI_PWR_VALUE)
-                appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
-                appendStyled(socTempStr, MSI_SOC_VALUE)
+            // BAT + SOC line (respects individual Battery & CPU toggles cleanly)
+            hudBattSocText?.apply {
+                if (settings.hudShowBattery || settings.hudShowCpu) {
+                    visibility = View.VISIBLE
+                    text = SpannableStringBuilder().apply {
+                        if (settings.hudShowBattery) {
+                            appendStyled("BAT ", MSI_PWR_LABEL, bold = true)
+                            appendStyled("$battPctStr$battTempStr", MSI_PWR_VALUE)
+                            if (settings.hudShowCpu) append("  ")
+                        }
+                        if (settings.hudShowCpu) {
+                            appendStyled("SOC ", MSI_SOC_LABEL, bold = true)
+                            appendStyled(socTempStr, MSI_SOC_VALUE)
+                        }
+                    }
+                } else {
+                    visibility = View.GONE
+                }
             }
-            hudBattSocText?.text = battSocLine
 
             // RAM line (bold RTSS neon green label)
-            val ramLine = SpannableStringBuilder().apply {
-                appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
-                appendStyled(ramValStr, MSI_RAM_VALUE)
+            hudRamText?.apply {
+                if (settings.hudShowRam) {
+                    visibility = View.VISIBLE
+                    text = SpannableStringBuilder().apply {
+                        appendStyled("RAM ", MSI_RAM_LABEL, bold = true)
+                        appendStyled(ramValStr, MSI_RAM_VALUE)
+                    }
+                } else {
+                    visibility = View.GONE
+                }
             }
-            hudRamText?.text = ramLine
         }
 
         if (updateFlags) {

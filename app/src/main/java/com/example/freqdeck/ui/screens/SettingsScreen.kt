@@ -2,6 +2,7 @@ package com.example.freqdeck.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,12 +32,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -108,16 +112,37 @@ fun SettingsScreen(
     onSetBatteryThermalGuardEnabled: (Boolean) -> Unit = {},
     onSetMaxBatteryTempC: (Float) -> Unit = {},
     onSetBypassChargingEnabled: (Boolean) -> Unit = {},
+    onSetOverrideOemThermalCap: (Boolean) -> Unit = {},
     onLoadInstalledApps: () -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
     onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
+    onExportProfiles: (Uri, Boolean) -> Unit = { _, _ -> },
+    onImportProfiles: (Uri) -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showPerAppDialog by remember { mutableStateOf(false) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportProfiles(uri, false)
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) onExportProfiles(uri, true)
+    }
+
+    val importConfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportProfiles(uri)
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -259,9 +284,12 @@ fun SettingsScreen(
                     bypassStatus = state.bypassChargingStatus,
                     thermalStatus = state.thermalGuardStatus,
                     currentBatteryTempC = state.liveState?.batteryTempC,
+                    activeCoolingThrottles = state.liveState?.activeCoolingThrottles.orEmpty(),
+                    isOemThermalThrottling = state.liveState?.isOemThermalThrottling == true,
                     onSetBypassChargingEnabled = onSetBypassChargingEnabled,
                     onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
-                    onSetMaxBatteryTempC = onSetMaxBatteryTempC
+                    onSetMaxBatteryTempC = onSetMaxBatteryTempC,
+                    onSetOverrideOemThermalCap = onSetOverrideOemThermalCap
                 )
             }
 
@@ -623,6 +651,75 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Cross-Device Profile Backup & Restore Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        SettingsSectionHeader(
+                            icon = Icons.Rounded.FolderZip,
+                            title = "Profile Backup & Restore",
+                            subtitle = "Export/import profiles (.json or .zip) — auto-adapts clocks on new devices"
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { exportJsonLauncher.launch("freqdeck-profiles.json") },
+                                enabled = state.profiles.isNotEmpty(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Upload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("JSON", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { exportZipLauncher.launch("freqdeck-profiles.zip") },
+                                enabled = state.profiles.isNotEmpty(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderZip,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("ZIP", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    importConfigLauncher.launch(
+                                        arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                                    )
+                                },
+                                modifier = Modifier.weight(1.2f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Import", maxLines = 1)
                             }
                         }
                     }

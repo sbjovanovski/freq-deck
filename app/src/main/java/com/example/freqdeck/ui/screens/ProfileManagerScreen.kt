@@ -3,7 +3,10 @@ package com.example.freqdeck.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,8 +32,11 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,10 +50,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,9 +85,41 @@ fun ProfileManagerScreen(
     onCreateProfile: () -> Unit,
     onEditProfile: (Profile) -> Unit,
     onDeleteProfile: (String) -> Unit,
-    onGeneratePresets: () -> Unit
+    onGeneratePresets: () -> Unit,
+    onExportProfiles: (Uri, Boolean, Profile?) -> Unit = { _, _, _ -> },
+    onImportProfiles: (Uri) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showExportFormatDialog by remember { mutableStateOf(false) }
+    var pendingSingleExport by remember { mutableStateOf<Profile?>(null) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val single = pendingSingleExport
+        pendingSingleExport = null
+        if (uri != null) {
+            onExportProfiles(uri, false, single)
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val single = pendingSingleExport
+        pendingSingleExport = null
+        if (uri != null) {
+            onExportProfiles(uri, true, single)
+        }
+    }
+
+    val importConfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportProfiles(uri)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -92,6 +134,32 @@ fun ProfileManagerScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            importConfigLauncher.launch(
+                                arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                            )
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Import Profiles (.json / .zip)",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            pendingSingleExport = null
+                            showExportFormatDialog = true
+                        },
+                        enabled = profiles.isNotEmpty()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Upload,
+                            contentDescription = "Export All Profiles",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onGeneratePresets) {
                         Icon(
                             imageVector = Icons.Rounded.AutoFixHigh,
@@ -141,6 +209,44 @@ fun ProfileManagerScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Reset Presets", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            importConfigLauncher.launch(
+                                arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import JSON / ZIP", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingSingleExport = null
+                            showExportFormatDialog = true
+                        },
+                        enabled = profiles.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Upload,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export All", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -328,6 +434,24 @@ fun ProfileManagerScreen(
                                     )
                                 }
 
+                                IconButton(
+                                    onClick = {
+                                        pendingSingleExport = profile
+                                        val slug = profile.name
+                                            .lowercase()
+                                            .replace(Regex("[^a-z0-9]+"), "-")
+                                            .trim('-')
+                                            .ifBlank { "profile" }
+                                        exportJsonLauncher.launch("freqdeck-$slug.json")
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Upload,
+                                        contentDescription = "Export Profile JSON",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
                                 IconButton(onClick = { onEditProfile(profile) }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
@@ -351,6 +475,46 @@ fun ProfileManagerScreen(
                 }
             }
         }
+    }
+
+    if (showExportFormatDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportFormatDialog = false },
+            title = { Text("Export Profiles Config") },
+            text = {
+                Text(
+                    "Export all ${profiles.size} profiles (including per-app rules & cross-device frequency ratios) " +
+                        "so you can import them onto another device."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExportFormatDialog = false
+                        pendingSingleExport = null
+                        exportJsonLauncher.launch("freqdeck-profiles.json")
+                    }
+                ) {
+                    Text("Export JSON")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showExportFormatDialog = false
+                            pendingSingleExport = null
+                            exportZipLauncher.launch("freqdeck-profiles.zip")
+                        }
+                    ) {
+                        Text("Export ZIP")
+                    }
+                    TextButton(onClick = { showExportFormatDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
     }
 }
 

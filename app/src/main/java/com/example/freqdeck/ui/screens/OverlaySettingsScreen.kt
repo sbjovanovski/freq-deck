@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BubbleChart
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
@@ -108,6 +109,12 @@ fun OverlaySettingsScreen(
     onSetHudOpacity: (Float) -> Unit,
     onSetHudTouchThrough: (Boolean) -> Unit,
     onSetHudLayoutMode: (HudLayoutMode) -> Unit,
+    onSetHudShowFps: (Boolean) -> Unit = {},
+    onSetHudShowCpu: (Boolean) -> Unit = {},
+    onSetHudShowGpu: (Boolean) -> Unit = {},
+    onSetHudShowBattery: (Boolean) -> Unit = {},
+    onSetHudShowPower: (Boolean) -> Unit = {},
+    onSetHudShowRam: (Boolean) -> Unit = {},
     onSetTapActionMode: (OverlayTapAction) -> Unit,
     onToggleCycleProfileId: (String) -> Unit,
     onSetOnlyShowInManagedApps: (Boolean) -> Unit,
@@ -634,6 +641,72 @@ fun OverlaySettingsScreen(
                                 onCheckedChange = onSetHudTouchThrough
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "Visible HUD Metrics",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Choose which stats appear in the Vertical Box and Horizontal Bar",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HudMetricFilterChip(
+                                label = "CPU",
+                                selected = overlaySettings.hudShowCpu,
+                                onClick = { onSetHudShowCpu(!overlaySettings.hudShowCpu) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudMetricFilterChip(
+                                label = "GPU",
+                                selected = overlaySettings.hudShowGpu,
+                                onClick = { onSetHudShowGpu(!overlaySettings.hudShowGpu) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudMetricFilterChip(
+                                label = "FPS",
+                                selected = overlaySettings.hudShowFps,
+                                onClick = { onSetHudShowFps(!overlaySettings.hudShowFps) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HudMetricFilterChip(
+                                label = "Battery",
+                                selected = overlaySettings.hudShowBattery,
+                                onClick = { onSetHudShowBattery(!overlaySettings.hudShowBattery) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudMetricFilterChip(
+                                label = "Power",
+                                selected = overlaySettings.hudShowPower,
+                                onClick = { onSetHudShowPower(!overlaySettings.hudShowPower) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudMetricFilterChip(
+                                label = "RAM",
+                                selected = overlaySettings.hudShowRam,
+                                onClick = { onSetHudShowRam(!overlaySettings.hudShowRam) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -1021,6 +1094,43 @@ private fun ManagedAppsPickerDialog(
                 Text("Done")
             }
         }
+    )
+}
+
+@Composable
+private fun HudMetricFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            null
+        },
+        modifier = modifier,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+        )
     )
 }
 

@@ -132,7 +132,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         (settings.perAppAutoSwitchEnabled &&
                             OverlayPermissionHelper.hasUsageStatsPermission(appContext)) ||
                             settings.batteryThermalGuardEnabled ||
-                            settings.overrideOemThermalCap
+                            (settings.overrideOemThermalCap && controller.needsActiveBackgroundService())
                         )
                 ) {
                     runCatching {

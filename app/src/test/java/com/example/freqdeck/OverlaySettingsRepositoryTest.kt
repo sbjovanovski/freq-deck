@@ -159,20 +159,65 @@ class OverlaySettingsRepositoryTest {
     }
 
     @Test
-    fun overrideOemThermalCap_persistsAndKeepsBackgroundServiceActive() {
-        assertFalse(repository.settings.value.overrideOemThermalCap)
-        assertFalse(repository.settings.value.needsBackgroundService)
-
-        repository.setOverrideOemThermalCap(true)
+    fun overrideOemThermalCap_defaultsEnabledAndPersistsAcrossReloads() {
         assertTrue(repository.settings.value.overrideOemThermalCap)
-        assertTrue(repository.settings.value.needsBackgroundService)
-
-        val reloaded = OverlaySettingsRepository(storageDir).settings.value
-        assertTrue(reloaded.overrideOemThermalCap)
-        assertTrue(reloaded.needsBackgroundService)
+        assertFalse(repository.settings.value.needsBackgroundService)
+        assertTrue(
+            repository.settings.value.needsBackgroundServiceFor(
+                isRootBackend = true,
+                isNonStockProfileActive = true
+            )
+        )
+        assertFalse(
+            repository.settings.value.needsBackgroundServiceFor(
+                isRootBackend = false,
+                isNonStockProfileActive = true
+            )
+        )
+        assertFalse(
+            repository.settings.value.needsBackgroundServiceFor(
+                isRootBackend = true,
+                isNonStockProfileActive = false
+            )
+        )
 
         repository.setOverrideOemThermalCap(false)
         assertFalse(repository.settings.value.overrideOemThermalCap)
-        assertFalse(repository.settings.value.needsBackgroundService)
+        assertFalse(
+            repository.settings.value.needsBackgroundServiceFor(
+                isRootBackend = true,
+                isNonStockProfileActive = true
+            )
+        )
+
+        val reloadedDisabled = OverlaySettingsRepository(storageDir).settings.value
+        assertFalse(reloadedDisabled.overrideOemThermalCap)
+
+        repository.setOverrideOemThermalCap(true)
+        val reloadedEnabled = OverlaySettingsRepository(storageDir).settings.value
+        assertTrue(reloadedEnabled.overrideOemThermalCap)
+    }
+
+    @Test
+    fun hudStatVisibilityFlags_defaultAllTrueAndPersistIndependently() {
+        val initial = repository.settings.value
+        assertTrue(initial.hudShowFps)
+        assertTrue(initial.hudShowCpu)
+        assertTrue(initial.hudShowGpu)
+        assertTrue(initial.hudShowBattery)
+        assertTrue(initial.hudShowPower)
+        assertTrue(initial.hudShowRam)
+
+        repository.setHudShowCpu(false)
+        repository.setHudShowRam(false)
+        repository.setHudShowPower(false)
+
+        val reloaded = OverlaySettingsRepository(storageDir).settings.value
+        assertTrue(reloaded.hudShowFps)
+        assertFalse(reloaded.hudShowCpu)
+        assertTrue(reloaded.hudShowGpu)
+        assertTrue(reloaded.hudShowBattery)
+        assertFalse(reloaded.hudShowPower)
+        assertFalse(reloaded.hudShowRam)
     }
 }
