@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     onSetBatteryThermalGuardEnabled = viewModel::setBatteryThermalGuardEnabled,
                     onSetMaxBatteryTempC = viewModel::setMaxBatteryTempC,
                     onSetBypassChargingEnabled = viewModel::setBypassChargingEnabled,
+                    onSetOverrideOemThermalCap = viewModel::setOverrideOemThermalCap,
                     onSetApplyOnBootEnabled = viewModel::setApplyOnBootEnabled,
                     onSetBootProfileId = viewModel::setBootProfileId,
                     onSetAutoStartOverlayOnBoot = viewModel::setAutoStartOverlayOnBoot,
@@ -153,6 +154,7 @@ fun MainAppContent(
     onSetBatteryThermalGuardEnabled: (Boolean) -> Unit,
     onSetMaxBatteryTempC: (Float) -> Unit,
     onSetBypassChargingEnabled: (Boolean) -> Unit,
+    onSetOverrideOemThermalCap: (Boolean) -> Unit,
     onSetApplyOnBootEnabled: (Boolean) -> Unit,
     onSetBootProfileId: (String?) -> Unit,
     onSetAutoStartOverlayOnBoot: (Boolean) -> Unit,
@@ -205,7 +207,8 @@ fun MainAppContent(
                         onRefreshTopology = onRefreshTopology,
                         onSetBatteryThermalGuardEnabled = onSetBatteryThermalGuardEnabled,
                         onSetMaxBatteryTempC = onSetMaxBatteryTempC,
-                        onSetBypassChargingEnabled = onSetBypassChargingEnabled
+                        onSetBypassChargingEnabled = onSetBypassChargingEnabled,
+                        onSetOverrideOemThermalCap = onSetOverrideOemThermalCap
                     )
                 }
                 AppScreen.PROFILE_MANAGER -> {
@@ -384,6 +387,7 @@ fun MainAppContentPreview() {
             onSetBatteryThermalGuardEnabled = {},
             onSetMaxBatteryTempC = {},
             onSetBypassChargingEnabled = {},
+            onSetOverrideOemThermalCap = {},
             onSetApplyOnBootEnabled = {},
             onSetBootProfileId = {},
             onSetAutoStartOverlayOnBoot = {},

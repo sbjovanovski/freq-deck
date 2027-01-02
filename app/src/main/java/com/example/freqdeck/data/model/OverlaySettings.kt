@@ -38,11 +38,19 @@ data class OverlaySettings(
     val batteryThermalGuardEnabled: Boolean = false,
     val maxBatteryTempC: Float = DEFAULT_MAX_BATTERY_TEMP_C,
     val bypassChargingEnabled: Boolean = false,
+    val overrideOemThermalCap: Boolean = false,
     val lastBubbleX: Int = 24,
     val lastBubbleY: Int = 320,
     val lastHudX: Int = 24,
     val lastHudY: Int = 0
 ) {
+    val needsBackgroundService: Boolean
+        get() = overlayEnabled ||
+            hudEnabled ||
+            perAppAutoSwitchEnabled ||
+            batteryThermalGuardEnabled ||
+            overrideOemThermalCap
+
     companion object {
         const val MIN_BUBBLE_SIZE_DP = 40
         const val MAX_BUBBLE_SIZE_DP = 76

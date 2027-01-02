@@ -18,5 +18,13 @@ data class LiveHardwareState(
     val gpuTempC: Float? = null,
     val socTempC: Float? = null,
     val currentFps: Float? = null,
-    val isCharging: Boolean = false
-)
+    val isCharging: Boolean = false,
+    val activeCoolingThrottles: List<ActiveCoolingThrottle> = emptyList()
+) {
+    val isOemThermalThrottling: Boolean
+        get() = activeCoolingThrottles.any { it.isOemUserspace && it.curState > 0 } ||
+            (gpuThermalPwrlevel ?: 0) > 0
+
+    val isKernelThermalThrottling: Boolean
+        get() = activeCoolingThrottles.any { !it.isOemUserspace && it.curState > 0 }
+}

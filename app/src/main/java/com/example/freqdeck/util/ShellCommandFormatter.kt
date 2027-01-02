@@ -68,12 +68,55 @@ object ShellCommandFormatter {
         return sorted.firstOrNull { it >= targetFps } ?: sorted.last()
     }
 
+    fun generateOemThermalClearCommands(
+        topology: DeviceTopology,
+        lockNodes: Boolean
+    ): List<String> {
+        val commands = mutableListOf<String>()
+        for (cdev in topology.oemThermalCoolingDevices) {
+            val stateNode = "${cdev.path}/cur_state"
+            commands.add("[ -e $stateNode ] && chmod 644 $stateNode 2>/dev/null")
+            commands.add("[ -e $stateNode ] && echo \"0\" > $stateNode 2>/dev/null")
+            if (lockNodes) {
+                commands.add("[ -e $stateNode ] && chmod 444 $stateNode 2>/dev/null")
+            }
+        }
+        val thermalPwrNode = "/sys/class/kgsl/kgsl-3d0/thermal_pwrlevel"
+        commands.add("[ -e $thermalPwrNode ] && chmod 644 $thermalPwrNode 2>/dev/null")
+        commands.add("[ -e $thermalPwrNode ] && echo \"0\" > $thermalPwrNode 2>/dev/null")
+        if (lockNodes) {
+            commands.add("[ -e $thermalPwrNode ] && chmod 444 $thermalPwrNode 2>/dev/null")
+        }
+        return commands
+    }
+
+    fun generateOemThermalRestoreCommands(topology: DeviceTopology): List<String> {
+        val commands = mutableListOf<String>()
+        for (cdev in topology.oemThermalCoolingDevices) {
+            val stateNode = "${cdev.path}/cur_state"
+            commands.add("[ -e $stateNode ] && chmod 644 $stateNode 2>/dev/null")
+        }
+        val thermalPwrNode = "/sys/class/kgsl/kgsl-3d0/thermal_pwrlevel"
+        commands.add("[ -e $thermalPwrNode ] && chmod 644 $thermalPwrNode 2>/dev/null")
+        return commands
+    }
+
     fun generateCommandsForProfile(
         profile: Profile,
         topology: DeviceTopology,
-        fpsOverridePackages: Set<String> = emptySet()
+        fpsOverridePackages: Set<String> = emptySet(),
+        overrideOemThermalCap: Boolean = false
     ): List<String> {
         val commands = mutableListOf<String>()
+
+        // Clear OEM userspace thermal cooling caps (cpu-cluster* / gpu) BEFORE writing clocks so
+        // kernel FREQ_QOS_MAX doesn't immediately clamp higher profiles back down.
+        // Kernel die-safety cooling devices (cpufreq-cpu*, kgsl, pause-cpu*, hotplug, battery) are never touched.
+        if (overrideOemThermalCap && !profile.isStock) {
+            commands.addAll(generateOemThermalClearCommands(topology, lockNodes = profile.lockSysfsNodes))
+        } else if (topology.oemThermalCoolingDevices.isNotEmpty()) {
+            commands.addAll(generateOemThermalRestoreCommands(topology))
+        }
 
         val allCores = topology.cpuPolicies.flatMap { it.cpus }.distinct().sorted()
         if (allCores.isNotEmpty()) {
@@ -142,9 +185,13 @@ object ShellCommandFormatter {
                 commands.add("[ -e $maxPwrNode ] && chmod 644 $maxPwrNode")
                 commands.add("[ -e $minPwrNode ] && echo \"$floorPwrLevel\" > $minPwrNode")
                 commands.add("[ -e $maxPwrNode ] && echo \"$clampedCeilingPwrLevel\" > $maxPwrNode")
-                if (profile.isStock) {
-                    commands.add("[ -e $thermalPwrNode ] && chmod 644 $thermalPwrNode 2>/dev/null")
-                    commands.add("[ -e $thermalPwrNode ] && echo \"0\" > $thermalPwrNode 2>/dev/null")
+                // Clear stale GPU thermal_pwrlevel across all profiles (not just Stock) so a previous
+                // thermal dip cannot leave GPU clocks stuck below the requested profile ceiling.
+                // Only lock thermal_pwrlevel when overrideOemThermalCap is explicitly enabled.
+                commands.add("[ -e $thermalPwrNode ] && chmod 644 $thermalPwrNode 2>/dev/null")
+                commands.add("[ -e $thermalPwrNode ] && echo \"0\" > $thermalPwrNode 2>/dev/null")
+                if (overrideOemThermalCap && profile.lockSysfsNodes && !profile.isStock) {
+                    commands.add("[ -e $thermalPwrNode ] && chmod 444 $thermalPwrNode 2>/dev/null")
                 }
             }
 

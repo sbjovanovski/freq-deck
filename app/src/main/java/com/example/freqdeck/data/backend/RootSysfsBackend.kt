@@ -2,6 +2,7 @@ package com.example.freqdeck.data.backend
 
 import com.example.freqdeck.BuildConfig
 import com.example.freqdeck.data.logging.CommandLogger
+import com.example.freqdeck.data.model.ActiveCoolingThrottle
 import com.example.freqdeck.data.model.ApplyResult
 import com.example.freqdeck.data.model.BypassChargingStatus
 import com.example.freqdeck.data.model.CommandLogEntry
@@ -10,6 +11,8 @@ import com.example.freqdeck.data.model.DeviceTopology
 import com.example.freqdeck.data.model.GpuTopology
 import com.example.freqdeck.data.model.LiveHardwareState
 import com.example.freqdeck.data.model.Profile
+import com.example.freqdeck.data.model.ThermalCoolingDevice
+import com.example.freqdeck.util.FreqFormatter
 import com.example.freqdeck.util.ShellCommandFormatter
 import com.example.freqdeck.util.SystemTelemetryHelper
 import com.topjohnwu.superuser.Shell
@@ -181,6 +184,7 @@ class RootSysfsBackend : SysfsBackend {
 
         val gpuTopology = discoverGpuTopology(shell)
         val (supportedRefreshRates, displayModeIdsByRate) = discoverDisplayModes(shell)
+        val (oemCoolingDevices, kernelCoolingDevices) = discoverCoolingDevices(shell)
 
         val socModelRes = shell.execCapture(
             "getprop ro.soc.model 2>/dev/null || getprop ro.board.platform 2>/dev/null"
@@ -193,8 +197,51 @@ class RootSysfsBackend : SysfsBackend {
             gpuTopology = gpuTopology,
             socModel = socModel,
             supportedRefreshRates = supportedRefreshRates,
-            displayModeIdsByRefreshRate = displayModeIdsByRate
+            displayModeIdsByRefreshRate = displayModeIdsByRate,
+            oemThermalCoolingDevices = oemCoolingDevices,
+            kernelThermalCoolingDevices = kernelCoolingDevices
         )
+    }
+
+    /**
+     * Discovers CPU/GPU thermal cooling devices under `/sys/class/thermal/cooling_device*`.
+     * - OEM userspace soft-throttling devices (`cpu-cluster*`, `gpu`) are separated from
+     * - Kernel die-safety cooling devices (`cpufreq-cpu*`, `kgsl`), which are read-only for diagnostics
+     *   and never modified by FreqDeck.
+     */
+    private fun discoverCoolingDevices(
+        shell: Shell
+    ): Pair<List<ThermalCoolingDevice>, List<ThermalCoolingDevice>> {
+        val probe = shell.execCapture(
+            "for c in /sys/class/thermal/cooling_device*; do " +
+                "[ -e \"\$c/type\" ] && echo \"CDEV=\$c|\$(cat \"\$c/type\" 2>/dev/null)|\$(cat \"\$c/max_state\" 2>/dev/null)\"; " +
+                "done"
+        )
+
+        val oemDevices = mutableListOf<ThermalCoolingDevice>()
+        val kernelDevices = mutableListOf<ThermalCoolingDevice>()
+
+        for (line in probe.out) {
+            if (!line.startsWith("CDEV=")) continue
+            val parts = line.removePrefix("CDEV=").split("|")
+            if (parts.size < 3) continue
+            val path = parts[0].trim()
+            val type = parts[1].trim()
+            val maxState = parts[2].trim().toIntOrNull() ?: 0
+            if (path.isEmpty() || type.isEmpty() || maxState <= 0) continue
+
+            val lower = type.lowercase()
+            when {
+                lower.startsWith("cpu-cluster") || lower == "gpu" -> {
+                    oemDevices.add(ThermalCoolingDevice(path = path, type = type, maxState = maxState))
+                }
+                lower.startsWith("cpufreq-cpu") || lower == "kgsl" -> {
+                    kernelDevices.add(ThermalCoolingDevice(path = path, type = type, maxState = maxState))
+                }
+            }
+        }
+
+        return oemDevices.sortedBy { it.type } to kernelDevices.sortedBy { it.type }
     }
 
     private fun discoverDisplayModes(shell: Shell): Pair<List<Int>, Map<Int, Int>> {
@@ -317,7 +364,8 @@ class RootSysfsBackend : SysfsBackend {
 
     override suspend fun applyProfile(
         profile: Profile,
-        topology: DeviceTopology
+        topology: DeviceTopology,
+        overrideOemThermalCap: Boolean
     ): ApplyResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
 
@@ -327,7 +375,11 @@ class RootSysfsBackend : SysfsBackend {
         }
 
         if (!shell.isRoot) {
-            val commands = ShellCommandFormatter.generateCommandsForProfile(profile, topology)
+            val commands = ShellCommandFormatter.generateCommandsForProfile(
+                profile = profile,
+                topology = topology,
+                overrideOemThermalCap = overrideOemThermalCap
+            )
             val duration = System.currentTimeMillis() - startTime
             val errMsg = "Root access not granted (non-root shell). Enable superuser access for FreqDeck in KernelSU / Magisk Manager, then tap Retry."
             CommandLogger.log(
@@ -362,7 +414,8 @@ class RootSysfsBackend : SysfsBackend {
         val commands = ShellCommandFormatter.generateCommandsForProfile(
             profile = profile,
             topology = topology,
-            fpsOverridePackages = targetFpsPackages
+            fpsOverridePackages = targetFpsPackages,
+            overrideOemThermalCap = overrideOemThermalCap
         )
         if (effectiveFpsCap == null) {
             overriddenFpsPackages.clear()
@@ -381,8 +434,12 @@ class RootSysfsBackend : SysfsBackend {
             null
         }
 
+        val allMonitoredCdevs = topology.oemThermalCoolingDevices + topology.kernelThermalCoolingDevices
+
         // Append lightweight readback commands into the SAME single shell job for fast ~30ms execution
-        val combinedCommands = ArrayList<String>(commands.size + topology.cpuPolicies.size + 2)
+        val combinedCommands = ArrayList<String>(
+            commands.size + topology.cpuPolicies.size + allMonitoredCdevs.size + 4
+        )
         combinedCommands.addAll(commands)
         for (policy in topology.cpuPolicies) {
             val maxNode = "/sys/devices/system/cpu/cpufreq/policy${policy.policyId}/scaling_max_freq"
@@ -392,6 +449,12 @@ class RootSysfsBackend : SysfsBackend {
             combinedCommands.add(
                 "echo \"__RB_GPU=\$(cat /sys/class/kgsl/kgsl-3d0/max_gpuclk 2>/dev/null || cat /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null)\""
             )
+            combinedCommands.add(
+                "echo \"__RB_GPU_THM=\$(cat /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null)\""
+            )
+        }
+        for (cdev in allMonitoredCdevs) {
+            combinedCommands.add("echo \"__RB_CDEV_${cdev.type}=\$(cat ${cdev.path}/cur_state 2>/dev/null)\"")
         }
 
         val execResult = shell.execCapture(*combinedCommands.toTypedArray())
@@ -410,8 +473,36 @@ class RootSysfsBackend : SysfsBackend {
             }
         }
 
+        val activeOemCpuCdevs = topology.oemThermalCoolingDevices
+            .filter { it.type.startsWith("cpu", ignoreCase = true) }
+            .mapNotNull { cdev ->
+                val state = readbackMap["__RB_CDEV_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) "${cdev.type} $state/${cdev.maxState}" else null
+            }
+        val activeKernelCpuCdevs = topology.kernelThermalCoolingDevices
+            .filter { it.type.startsWith("cpufreq", ignoreCase = true) }
+            .mapNotNull { cdev ->
+                val state = readbackMap["__RB_CDEV_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) "${cdev.type} $state/${cdev.maxState}" else null
+            }
+        val activeOemGpuCdevs = topology.oemThermalCoolingDevices
+            .filter { it.type.equals("gpu", ignoreCase = true) }
+            .mapNotNull { cdev ->
+                val state = readbackMap["__RB_CDEV_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) "${cdev.type} $state/${cdev.maxState}" else null
+            }
+        val activeKernelGpuCdevs = topology.kernelThermalCoolingDevices
+            .filter { it.type.equals("kgsl", ignoreCase = true) }
+            .mapNotNull { cdev ->
+                val state = readbackMap["__RB_CDEV_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) "${cdev.type} $state/${cdev.maxState}" else null
+            }
+        val gpuThermalPwr = readbackMap["__RB_GPU_THM"]?.toIntOrNull() ?: 0
+
         val actualCpuMaxMap = mutableMapOf<Int, Long>()
         val warnings = mutableListOf<String>()
+        var clampedByOemThermal = false
+        var clampedByKernelThermal = false
 
         if (execResult.err.isNotEmpty()) {
             warnings.add("Shell stderr: ${execResult.err.joinToString("; ")}")
@@ -423,10 +514,35 @@ class RootSysfsBackend : SysfsBackend {
                 actualCpuMaxMap[policy.policyId] = readVal
                 val target = expectedCpuMax[policy.policyId]
                 if (target != null && readVal != target) {
-                    warnings.add(
-                        "CPU Policy ${policy.policyId} readback ($readVal kHz) != target ($target kHz). " +
-                            "An OEM power/thermal daemon may be overriding sysfs nodes."
-                    )
+                    val readFmt = FreqFormatter.formatKhz(readVal)
+                    val targetFmt = FreqFormatter.formatKhz(target)
+                    when {
+                        readVal < target && activeOemCpuCdevs.isNotEmpty() -> {
+                            clampedByOemThermal = true
+                            val hint = if (overrideOemThermalCap) {
+                                "OEM thermal daemon re-clamped immediately."
+                            } else {
+                                "Enable 'Override OEM Thermal Cap' to lift this ceiling."
+                            }
+                            warnings.add(
+                                "CPU Policy ${policy.policyId} capped at $readFmt (target $targetFmt) " +
+                                    "by OEM thermal (${activeOemCpuCdevs.joinToString(", ")}). $hint"
+                            )
+                        }
+                        readVal < target && activeKernelCpuCdevs.isNotEmpty() -> {
+                            clampedByKernelThermal = true
+                            warnings.add(
+                                "CPU Policy ${policy.policyId} capped at $readFmt (target $targetFmt) " +
+                                    "by kernel die-safety thermal (${activeKernelCpuCdevs.joinToString(", ")})."
+                            )
+                        }
+                        else -> {
+                            warnings.add(
+                                "CPU Policy ${policy.policyId} readback ($readFmt) != target ($targetFmt). " +
+                                    "An OEM power/thermal daemon may be overriding sysfs nodes."
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -434,10 +550,38 @@ class RootSysfsBackend : SysfsBackend {
         val actualGpuMax = if (expectedGpuMax != null) {
             val gpuVal = readbackMap["__RB_GPU"]?.toLongOrNull()
             if (gpuVal != null && gpuVal != expectedGpuMax) {
-                warnings.add(
-                    "GPU max freq readback ($gpuVal Hz) != target ($expectedGpuMax Hz). " +
-                        "OEM GPU governor or thermal throttling may be overriding sysfs nodes."
-                )
+                val readFmt = FreqFormatter.formatHz(gpuVal)
+                val targetFmt = FreqFormatter.formatHz(expectedGpuMax)
+                when {
+                    gpuVal < expectedGpuMax && (activeOemGpuCdevs.isNotEmpty() || gpuThermalPwr > 0) -> {
+                        clampedByOemThermal = true
+                        val causes = buildList {
+                            addAll(activeOemGpuCdevs)
+                            if (gpuThermalPwr > 0) add("thermal_pwrlevel=$gpuThermalPwr")
+                        }.joinToString(", ")
+                        val hint = if (overrideOemThermalCap) {
+                            "OEM thermal daemon re-clamped immediately."
+                        } else {
+                            "Enable 'Override OEM Thermal Cap' to lift this ceiling."
+                        }
+                        warnings.add(
+                            "GPU capped at $readFmt (target $targetFmt) by OEM thermal ($causes). $hint"
+                        )
+                    }
+                    gpuVal < expectedGpuMax && activeKernelGpuCdevs.isNotEmpty() -> {
+                        clampedByKernelThermal = true
+                        warnings.add(
+                            "GPU capped at $readFmt (target $targetFmt) by kernel die-safety thermal " +
+                                "(${activeKernelGpuCdevs.joinToString(", ")})."
+                        )
+                    }
+                    else -> {
+                        warnings.add(
+                            "GPU max freq readback ($readFmt) != target ($targetFmt). " +
+                                "OEM GPU governor or thermal throttling may be overriding sysfs nodes."
+                        )
+                    }
+                }
             }
             gpuVal
         } else {
@@ -449,6 +593,10 @@ class RootSysfsBackend : SysfsBackend {
                 add("policy$id max=$khz kHz")
             }
             actualGpuMax?.let { add("gpu max=$it Hz") }
+            val allActiveCdevs = activeOemCpuCdevs + activeOemGpuCdevs + activeKernelCpuCdevs + activeKernelGpuCdevs
+            if (allActiveCdevs.isNotEmpty()) {
+                add("cdev=[${allActiveCdevs.joinToString(", ")}]")
+            }
         }.joinToString(", ")
 
         val fullStdout = buildString {
@@ -472,13 +620,23 @@ class RootSysfsBackend : SysfsBackend {
             )
         )
 
+        val summaryMessage = when {
+            warnings.isEmpty() -> "Profile '${profile.name}' applied (${duration}ms)."
+            clampedByOemThermal -> {
+                val cdevLabel = (activeOemCpuCdevs + activeOemGpuCdevs).firstOrNull()
+                    ?: if (gpuThermalPwr > 0) "gpu thermal_pwrlevel=$gpuThermalPwr" else "OEM thermal"
+                "Applied '${profile.name}' — OEM thermal clamping clocks ($cdevLabel)."
+            }
+            clampedByKernelThermal -> {
+                val cdevLabel = (activeKernelCpuCdevs + activeKernelGpuCdevs).firstOrNull() ?: "kernel thermal"
+                "Applied '${profile.name}' — kernel die-safety throttling ($cdevLabel)."
+            }
+            else -> "Profile '${profile.name}' applied with warnings."
+        }
+
         ApplyResult(
             success = execResult.isSuccess && warnings.isEmpty(),
-            message = if (warnings.isEmpty()) {
-                "Profile '${profile.name}' applied (${duration}ms)."
-            } else {
-                "Profile '${profile.name}' applied with warnings."
-            },
+            message = summaryMessage,
             actualCpuMaxFreqsKhz = actualCpuMaxMap,
             actualGpuMaxFreqHz = actualGpuMax,
             warnings = warnings
@@ -529,6 +687,13 @@ class RootSysfsBackend : SysfsBackend {
         }
         if (cachedSocThermalPaths.isNotEmpty()) {
             cmds.add("echo \"SOC_TS=\$(cat ${cachedSocThermalPaths.joinToString(" ")} 2>/dev/null | tr '\\n' ' ')\"")
+        }
+
+        for (cdev in topology.oemThermalCoolingDevices) {
+            cmds.add("echo \"CDEV_OEM_${cdev.type}=\$(cat ${cdev.path}/cur_state 2>/dev/null)\"")
+        }
+        for (cdev in topology.kernelThermalCoolingDevices) {
+            cmds.add("echo \"CDEV_KRN_${cdev.type}=\$(cat ${cdev.path}/cur_state 2>/dev/null)\"")
         }
 
         val batchRes = shell.execCapture(*cmds.toTypedArray())
@@ -627,6 +792,35 @@ class RootSysfsBackend : SysfsBackend {
             else -> pwrLimitHz
         }
 
+        val activeCoolingThrottles = buildList {
+            for (cdev in topology.oemThermalCoolingDevices) {
+                val state = kv["CDEV_OEM_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) {
+                    add(
+                        ActiveCoolingThrottle(
+                            type = cdev.type,
+                            curState = state,
+                            maxState = cdev.maxState,
+                            isOemUserspace = true
+                        )
+                    )
+                }
+            }
+            for (cdev in topology.kernelThermalCoolingDevices) {
+                val state = kv["CDEV_KRN_${cdev.type}"]?.toIntOrNull() ?: 0
+                if (state > 0) {
+                    add(
+                        ActiveCoolingThrottle(
+                            type = cdev.type,
+                            curState = state,
+                            maxState = cdev.maxState,
+                            isOemUserspace = false
+                        )
+                    )
+                }
+            }
+        }
+
         LiveHardwareState(
             cpuCurFreqsKhz = curCpuMap,
             cpuMaxFreqsKhz = maxCpuMap,
@@ -643,7 +837,58 @@ class RootSysfsBackend : SysfsBackend {
             gpuTempC = gpuTempC,
             socTempC = socTempC,
             currentFps = currentFps,
-            isCharging = isCharging
+            isCharging = isCharging,
+            activeCoolingThrottles = activeCoolingThrottles
+        )
+    }
+
+    override suspend fun enforceOemThermalOverride(
+        topology: DeviceTopology,
+        lockNodes: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val shell = acquireShell(forceRetryRoot = false)
+        if (!shell.isRoot) return@withContext false
+
+        // Probe first so we avoid unnecessary writes if OEM thermal daemon hasn't pushed any cap
+        val probeCmds = buildList {
+            for (cdev in topology.oemThermalCoolingDevices) {
+                add("echo \"CDEV_${cdev.type}=\$(cat ${cdev.path}/cur_state 2>/dev/null)\"")
+            }
+            add("echo \"GPU_THM=\$(cat /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null)\"")
+        }
+        val probeRes = shell.execCapture(*probeCmds.toTypedArray())
+        val needsClear = probeRes.out.any { line ->
+            val v = line.substringAfter('=', "").trim().toIntOrNull() ?: 0
+            v > 0
+        }
+        if (!needsClear) return@withContext false
+
+        val clearCmds = ShellCommandFormatter.generateOemThermalClearCommands(topology, lockNodes = lockNodes)
+        if (clearCmds.isNotEmpty()) {
+            shell.execCapture(*clearCmds.toTypedArray())
+        }
+        true
+    }
+
+    override suspend fun restoreOemThermalDefaults(
+        topology: DeviceTopology
+    ) = withContext(Dispatchers.IO) {
+        val shell = acquireShell(forceRetryRoot = false)
+        if (!shell.isRoot) return@withContext
+        val startTime = System.currentTimeMillis()
+        val cmds = ShellCommandFormatter.generateOemThermalRestoreCommands(topology)
+        if (cmds.isEmpty()) return@withContext
+        val res = shell.execCapture(*cmds.toTypedArray())
+        CommandLogger.log(
+            CommandLogEntry(
+                profileName = "Restore OEM Thermal Controls",
+                commands = cmds,
+                stdout = res.out.joinToString("\n").ifBlank { "Restored OEM thermal node permissions (chmod 644)." },
+                stderr = res.err.joinToString("\n"),
+                exitCode = res.code,
+                durationMs = System.currentTimeMillis() - startTime,
+                isMock = false
+            )
         )
     }
 
@@ -713,6 +958,14 @@ class RootSysfsBackend : SysfsBackend {
         }
 
         val commands = mutableListOf<String>()
+
+        // Apply OEM global bypass setting first (if present, e.g. Lenovo ZUI) so its system observer
+        // doesn't momentarily race against and revert our direct sysfs write.
+        if (hasZuiBypassSetting && strategy !is BypassStrategy.ZuiGlobalSetting) {
+            val zuiVal = if (enabled) "1" else "0"
+            commands.add("settings put global intelligent_bypass_charging_value $zuiVal 2>/dev/null")
+        }
+
         when (strategy) {
             is BypassStrategy.SingleNode -> {
                 val targetVal = if (enabled) strategy.bypassValue else strategy.normalValue
@@ -739,21 +992,22 @@ class RootSysfsBackend : SysfsBackend {
             }
         }
 
-        if (hasZuiBypassSetting && strategy !is BypassStrategy.ZuiGlobalSetting) {
-            val zuiVal = if (enabled) "1" else "0"
-            commands.add("settings put global intelligent_bypass_charging_value $zuiVal 2>/dev/null")
-        }
-
         val execResult = shell.execCapture(*commands.toTypedArray())
 
-        // Qualcomm PMIC Glink (pmic-glink:battery-charger) updates sysfs asynchronously via ADSP IPC.
-        // Wait briefly and retry readback up to ~600ms so the first tap reflects the settled hardware state.
+        // Qualcomm PMIC Glink (pmic-glink:battery-charger) and OEM battery services update
+        // charging_enabled asynchronously via ADSP IPC (often taking 800ms-2000ms on first toggle).
+        // Poll up to ~2.4s (exiting immediately once settled), and re-issue the sysfs write once
+        // mid-way if an OEM service momentarily reverted it during the transition.
         var verifiedEnabled = readBypassState(shell, strategy)
         if (verifiedEnabled != enabled) {
-            for (attempt in 1..4) {
-                kotlinx.coroutines.delay(150L)
+            for (attempt in 1..12) {
+                kotlinx.coroutines.delay(200L)
                 verifiedEnabled = readBypassState(shell, strategy)
                 if (verifiedEnabled == enabled) break
+                if (attempt == 3 && strategy is BypassStrategy.SingleNode) {
+                    val targetVal = if (enabled) strategy.bypassValue else strategy.normalValue
+                    shell.execCapture("echo \"$targetVal\" > ${strategy.path} 2>/dev/null")
+                }
             }
         }
         val duration = System.currentTimeMillis() - startTime

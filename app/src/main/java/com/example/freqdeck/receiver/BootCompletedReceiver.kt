@@ -41,7 +41,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (!settings.applyOnBootEnabled &&
                     !settings.autoStartOverlayOnBoot &&
                     !settings.perAppAutoSwitchEnabled &&
-                    !settings.batteryThermalGuardEnabled
+                    !settings.batteryThermalGuardEnabled &&
+                    !settings.overrideOemThermalCap
                 ) {
                     return@launch
                 }
@@ -130,7 +131,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     (
                         (settings.perAppAutoSwitchEnabled &&
                             OverlayPermissionHelper.hasUsageStatsPermission(appContext)) ||
-                            settings.batteryThermalGuardEnabled
+                            settings.batteryThermalGuardEnabled ||
+                            settings.overrideOemThermalCap
                         )
                 ) {
                     runCatching {

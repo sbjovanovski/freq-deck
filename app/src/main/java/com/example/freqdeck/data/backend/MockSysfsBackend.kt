@@ -56,10 +56,15 @@ class MockSysfsBackend(
 
     override suspend fun applyProfile(
         profile: Profile,
-        topology: DeviceTopology
+        topology: DeviceTopology,
+        overrideOemThermalCap: Boolean
     ): ApplyResult {
         val startTime = System.currentTimeMillis()
-        val commands = com.example.freqdeck.util.ShellCommandFormatter.generateCommandsForProfile(profile, topology)
+        val commands = com.example.freqdeck.util.ShellCommandFormatter.generateCommandsForProfile(
+            profile = profile,
+            topology = topology,
+            overrideOemThermalCap = overrideOemThermalCap
+        )
 
         val actualCpuMax = mutableMapOf<Int, Long>()
         for (policy in topology.cpuPolicies) {
@@ -253,7 +258,24 @@ class MockSysfsBackend(
                         maxPwrlevel = 5,
                         numPwrlevels = 6
                     ),
-                    supportedRefreshRates = listOf(30, 60, 90, 120, 144, 165)
+                    supportedRefreshRates = listOf(30, 60, 90, 120, 144, 165),
+                    oemThermalCoolingDevices = listOf(
+                        com.example.freqdeck.data.model.ThermalCoolingDevice(
+                            path = "/sys/class/thermal/cooling_device5",
+                            type = "cpu-cluster0",
+                            maxState = 27
+                        ),
+                        com.example.freqdeck.data.model.ThermalCoolingDevice(
+                            path = "/sys/class/thermal/cooling_device6",
+                            type = "cpu-cluster1",
+                            maxState = 28
+                        ),
+                        com.example.freqdeck.data.model.ThermalCoolingDevice(
+                            path = "/sys/class/thermal/cooling_device35",
+                            type = "gpu",
+                            maxState = 17
+                        )
+                    )
                 )
             }
         }

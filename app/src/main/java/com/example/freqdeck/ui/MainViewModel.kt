@@ -294,8 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(toastMessage = "Floating switcher enabled") }
         } else {
             controller.overlaySettingsRepository.setOverlayEnabled(false)
-            val s = controller.overlaySettings.value
-            if (!s.hudEnabled && !s.perAppAutoSwitchEnabled && !s.batteryThermalGuardEnabled) {
+            if (!controller.overlaySettings.value.needsBackgroundService) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Floating switcher stopped") }
@@ -315,8 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching enabled") }
             }
         } else {
-            val s = controller.overlaySettings.value
-            if (!s.overlayEnabled && !s.hudEnabled && !s.batteryThermalGuardEnabled) {
+            if (!controller.overlaySettings.value.needsBackgroundService) {
                 FloatingOverlayService.stop(appContext)
             }
             _uiState.update { it.copy(toastMessage = "Per-app auto-profile switching disabled") }
@@ -354,6 +352,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Bypass charging enabled"
                     } else {
                         "Bypass charging disabled"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setOverrideOemThermalCap(enabled: Boolean) {
+        viewModelScope.launch {
+            val result = controller.setOverrideOemThermalCap(enabled)
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (enabled) {
+                        result?.message ?: "OEM thermal cap override ON (die safety kept)"
+                    } else {
+                        "OEM thermal cap override OFF (stock thermal restored)"
                     }
                 )
             }

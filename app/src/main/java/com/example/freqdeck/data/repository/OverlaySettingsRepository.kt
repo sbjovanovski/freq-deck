@@ -186,6 +186,10 @@ class OverlaySettingsRepository(private val storageDir: File) {
         updateSettings { it.copy(bypassChargingEnabled = enabled) }
     }
 
+    fun setOverrideOemThermalCap(enabled: Boolean) {
+        updateSettings { it.copy(overrideOemThermalCap = enabled) }
+    }
+
     fun updateBubblePosition(x: Int, y: Int) {
         updateSettings { it.copy(lastBubbleX = x, lastBubbleY = y) }
     }

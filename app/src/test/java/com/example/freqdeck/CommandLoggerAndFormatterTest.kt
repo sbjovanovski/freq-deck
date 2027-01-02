@@ -8,6 +8,7 @@ import com.example.freqdeck.data.model.GpuTopology
 import com.example.freqdeck.data.model.Profile
 import com.example.freqdeck.util.ShellCommandFormatter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -174,5 +175,81 @@ class CommandLoggerAndFormatterTest {
         assertTrue(cmdsStock.any { it.contains("settings put system min_refresh_rate 165.0") })
         assertTrue(cmdsStock.any { it.contains("service call SurfaceFlinger 1035 i32 -1") })
         assertTrue(cmdsStock.any { it.contains("cmd game set --fps 0 com.example.game") })
+    }
+
+    @Test
+    fun shellCommandFormatter_oemThermalOverride_clearsUserspaceCdevsAndNeverTouchesKernelDieSafety() {
+        val topology = DeviceTopology(
+            cpuPolicies = listOf(
+                CpuPolicy(0, "policy0", listOf(0, 1), listOf(384000L, 1996800L, 3628800L), 384000L, 3628800L, 0),
+                CpuPolicy(6, "policy6", listOf(6, 7), listOf(768000L, 2880000L, 3800000L), 768000L, 3800000L, 1)
+            ),
+            gpuTopology = GpuTopology(
+                availableFreqsHz = listOf(1100000000L, 900000000L, 600000000L),
+                minPwrlevel = 0,
+                maxPwrlevel = 2,
+                numPwrlevels = 3
+            ),
+            socModel = "SM8850P",
+            oemThermalCoolingDevices = listOf(
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device5", "cpu-cluster0", 27),
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device6", "cpu-cluster1", 28),
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device35", "gpu", 17)
+            ),
+            kernelThermalCoolingDevices = listOf(
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device0", "cpufreq-cpu0", 27),
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device1", "cpufreq-cpu6", 28),
+                com.example.freqdeck.data.model.ThermalCoolingDevice("/sys/class/thermal/cooling_device34", "kgsl", 17)
+            )
+        )
+
+        val perfProfile = Profile(
+            id = "preset_performance",
+            name = "Performance",
+            description = "High clocks",
+            accentColorHex = "#FF9800",
+            iconTag = "speed",
+            cpuMaxFreqsKhz = mapOf(0 to 3628800L, 6 to 3800000L),
+            gpuMaxFreqHz = 1100000000L,
+            lockSysfsNodes = true,
+            isStock = false
+        )
+
+        // When overrideOemThermalCap = true, OEM cooling devices are cleared BEFORE writing CPU clocks
+        val overrideCmds = ShellCommandFormatter.generateCommandsForProfile(
+            profile = perfProfile,
+            topology = topology,
+            overrideOemThermalCap = true
+        )
+        val clearCdev6Idx = overrideCmds.indexOfFirst {
+            it.contains("echo \"0\" > /sys/class/thermal/cooling_device6/cur_state")
+        }
+        val writePolicy6Idx = overrideCmds.indexOfFirst {
+            it.contains("echo \"3800000\" > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        }
+        assertTrue(clearCdev6Idx >= 0)
+        assertTrue(writePolicy6Idx > clearCdev6Idx)
+        assertTrue(overrideCmds.any { it.contains("chmod 444 /sys/class/thermal/cooling_device5/cur_state") })
+        assertTrue(overrideCmds.any { it.contains("chmod 444 /sys/class/thermal/cooling_device35/cur_state") })
+        assertTrue(overrideCmds.any { it.contains("echo \"0\" > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel") })
+        assertTrue(overrideCmds.any { it.contains("chmod 444 /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel") })
+
+        // Kernel die-safety cooling devices must NEVER be written or chmodded
+        assertFalse(overrideCmds.any { it.contains("cooling_device0") })
+        assertFalse(overrideCmds.any { it.contains("cooling_device1") })
+        assertFalse(overrideCmds.any { it.contains("cooling_device34") })
+
+        // When overrideOemThermalCap = false, OEM cdevs are restored to 644 (not zeroed/locked),
+        // while stale GPU thermal_pwrlevel is still cleared with 644 (unlocked)
+        val normalCmds = ShellCommandFormatter.generateCommandsForProfile(
+            profile = perfProfile,
+            topology = topology,
+            overrideOemThermalCap = false
+        )
+        assertTrue(normalCmds.any { it.contains("chmod 644 /sys/class/thermal/cooling_device6/cur_state") })
+        assertFalse(normalCmds.any { it.contains("echo \"0\" > /sys/class/thermal/cooling_device6/cur_state") })
+        assertFalse(normalCmds.any { it.contains("chmod 444 /sys/class/thermal/cooling_device6/cur_state") })
+        assertTrue(normalCmds.any { it.contains("echo \"0\" > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel") })
+        assertFalse(normalCmds.any { it.contains("chmod 444 /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel") })
     }
 }
